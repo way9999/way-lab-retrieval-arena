@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: eleventh iteration adds top-10 union judgment coverage; ranking, parameters and provisional labels are unchanged. Standalone synthetic fixtures, independent arithmetic oracles and ninth-iteration TF-IDF fix retained. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: thirteenth iteration fixes CLI crashes on JSON decoder nesting exhaustion for supplied catalogs, judgments and hash manifests. Retrieval algorithms, provisional labels and top-10 union coverage are unchanged. Standalone synthetic fixtures, independent arithmetic oracles and the TF-IDF tie fix are retained. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -43,6 +43,8 @@ report = evaluate(documents, judgments)
 Hits contain string `id`, positive `score`, original `document`; ties use string ID, independent of input order. Repeated query terms are deduplicated. Empty/punctuation-only queries, no shared terms, empty catalogs and zero limits produce no hits. Negative/noninteger limits, duplicate IDs, invalid evidence and unknown algorithms are errors. CLI emits JSON; errors exit 2. No hidden corpus fallback.
 
 Malformed catalog/judgment structures and invalid hash digests produce CLI errors (exit 2), not tracebacks. `evaluate --output` must be distinct from the catalog, judgments, hash manifest and every manifest-listed input. Normalized paths and hard-link aliases are protected; a distinct report file may be replaced. This is a local accidental-overwrite guard, not an atomic defense against concurrent hostile filesystem changes.
+
+JSON decoder nesting exhaustion is also an input error (exit 2, no traceback). Only decoder `RecursionError` is converted; unrelated internal failures are not suppressed and recursion limits are not raised. Supported nesting capacity depends on the interpreter; no fixed depth or memory/time quota is promised. Six synthetic subprocess regressions exercise complete and truncated 20,000-level arrays in catalogs, judgments and manifests, preserving all input bytes and an existing output report. These are crash-safety checks, not relevance or demand evidence.
 
 Tokenizer: Unicode NFKC + casefold, alphanumeric runs; underscores/punctuation separate terms. No stop list, stemming, phrase matching, synonym expansion or Chinese segmentation; `C++` becomes `c`.
 

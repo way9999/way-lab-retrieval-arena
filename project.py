@@ -261,10 +261,19 @@ def evaluate(documents, judgments):
             "per_query": rows}
 
 
+def load_json(path):
+    """Keep decoder nesting exhaustion within the invalid-input contract."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        return json.loads(text)
+    except RecursionError as error:
+        raise ValueError("JSON nesting exceeds decoder capacity") from error
+
+
 def verify_inputs(catalog, manifest):
     """Verify every manifest entry; paths must remain inside the catalog directory."""
     root = Path(catalog).resolve().parent
-    hashes = json.loads(Path(manifest).read_text(encoding="utf-8"))
+    hashes = load_json(Path(manifest))
     if not isinstance(hashes, dict):
         raise ValueError("hash manifest must be an object")
     if Path(catalog).name not in hashes:
@@ -313,13 +322,13 @@ def main(argv=None):
             if args.hashes:
                 inputs += [args.hashes, *(args.catalog.resolve().parent / name for name in verified)]
             protect_inputs(args.output, inputs)
-        documents = json.loads(args.catalog.read_text(encoding="utf-8"))
+        documents = load_json(args.catalog)
         if not isinstance(documents, list):
             raise ValueError("catalog must be an array of objects")
         if args.command == "search":
             result = Index(documents).rank(args.query, args.limit, args.algorithm)
         else:
-            judgments = json.loads(args.judgments.read_text(encoding="utf-8"))
+            judgments = load_json(args.judgments)
             result = evaluate(documents, judgments)
             result["verified_inputs"] = verified
         text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"

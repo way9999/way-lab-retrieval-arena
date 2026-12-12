@@ -439,6 +439,43 @@ class RetrievalChecks(unittest.TestCase):
                 self.assertIn("error:", process.stderr)
                 self.assertNotIn("Traceback", process.stderr)
 
+    def test_deep_json_inputs_preserve_files_and_exit_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "project.py"
+            shutil.copyfile(BASE / "project.py", script)
+            catalog, judgments, hashes = (root / name for name in
+                                         ("catalog.json", "judgments.json", "hashes.json"))
+            output = root / "report.json"
+            defaults = {catalog: json.dumps(self.documents).encode("utf-8"),
+                        judgments: json.dumps(self.judgments).encode("utf-8")}
+            defaults[hashes] = json.dumps({"catalog.json": hashlib.sha256(
+                defaults[catalog]).hexdigest()}).encode("utf-8")
+            # Larger than the Windows C decoder stack boundary as well as the
+            # Python fallback decoder's recursion limit; no recursion-limit changes.
+            for target in (catalog, judgments, hashes):
+                for closed in (True, False):
+                    with self.subTest(input=target.name, closed=closed):
+                        for path, content in defaults.items():
+                            path.write_bytes(content)
+                        target.write_bytes(b"[" * 20000 + b"0" +
+                                           (b"]" * 20000 if closed else b""))
+                        output.write_bytes(b"existing report")
+                        originals = {p: p.read_bytes() for p in (*defaults, output)}
+                        arguments = [sys.executable, "-I", "-B", str(script), "evaluate",
+                                     "--catalog", str(catalog), "--judgments", str(judgments),
+                                     "--output", str(output)]
+                        if target == hashes:
+                            arguments += ["--hashes", str(hashes)]
+                        process = subprocess.run(arguments, cwd=root, capture_output=True,
+                                                 text=True, encoding="utf-8", timeout=10)
+                        self.assertEqual(process.returncode, 2, process.stderr)
+                        self.assertEqual(process.stdout, "")
+                        self.assertIn("JSON nesting exceeds decoder capacity", process.stderr)
+                        self.assertNotIn("Traceback", process.stderr)
+                        for path, content in originals.items():
+                            self.assertEqual(path.read_bytes(), content)
+
     def test_evaluate_output_cannot_overwrite_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
