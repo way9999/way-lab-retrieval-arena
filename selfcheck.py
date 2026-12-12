@@ -298,6 +298,38 @@ class RetrievalChecks(unittest.TestCase):
         with self.assertRaises(TypeError):
             project.tokenize(None)
 
+    def test_overlap_exact_fraction_and_consumers(self):
+        terms = [f"word{i}" for i in range(9)]
+        text = " ".join(terms)
+        documents = [{"id": "b", "description": text},
+                     {"id": "a", "description": text},
+                     {"id": "c", "description": " ".join(terms[:4])}]
+        for ordering in (documents, list(reversed(documents))):
+            index = project.Index(ordering)
+            for query, denominator in ((text, 9), (text + " word0", 9),
+                                       (" ".join(reversed(terms)), 9), (text + " absent", 10)):
+                hits = index.rank(query, algorithm="overlap")
+                self.assertEqual([(h["id"], h["score"]) for h in hits],
+                                 [("a", 9 / denominator), ("b", 9 / denominator), ("c", 4 / denominator)])
+                self.assertEqual(index.rank(query, 1, "overlap"), hits[:1])
+        labels = [{"id": "a", "grade": 2, "quote": text, "reason": "Synthetic full match."}]
+        judgments = {"queries": [{"id": split, "split": split, "text": text, "labels": labels}
+                                  for split in ("development", "held_out")]}
+        report = project.evaluate(documents, judgments)
+        for row in report["per_query"]:
+            if row["algorithm"] == "overlap":
+                self.assertEqual([h["score"] for h in row["top10"]], [1.0, 1.0, 4 / 9])
+                self.assertEqual((row["ndcg_at_10"], row["mrr"]), (1.0, 1.0))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(BASE / "project.py", root / "project.py")
+            (root / "catalog.json").write_text(json.dumps(documents), encoding="utf-8")
+            result = run_cli([sys.executable, "-I", "-B", str(root / "project.py"), "search", text,
+                              "--catalog", str(root / "catalog.json"), "--algorithm", "overlap"],
+                             cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([h["score"] for h in json.loads(result.stdout)], [1.0, 1.0, 4 / 9])
+
     def test_search_capabilities_and_limits(self):
         for algorithm in project.ALGORITHMS:
             index = project.Index(self.documents)

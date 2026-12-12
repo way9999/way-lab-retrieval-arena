@@ -87,7 +87,7 @@ class Index:
         terms = set(tokenize(query))  # Repeating a query term does not boost it.
         if not terms or not limit or not self.size:
             return []
-        scores = defaultdict(float)
+        scores = defaultdict(int) if algorithm == "overlap" else {}
         if algorithm != "overlap":
             contributions = defaultdict(list)
         if algorithm == "tfidf":
@@ -98,7 +98,7 @@ class Index:
                 idf = math.log1p((self.size - len(rows) + 0.5) / (len(rows) + 0.5))
             for identity, count in rows:
                 if algorithm == "overlap":
-                    scores[identity] += 1.0 / len(terms)
+                    scores[identity] += 1
                 elif algorithm == "tfidf":
                     contributions[identity].append((1 + math.log(count)) * self.idf[term] ** 2
                                                    / (self.norms[identity] * query_norm))
@@ -106,6 +106,8 @@ class Index:
                     # Fixed, conventional parameters; no held-out tuning.
                     normalization = 1.2 * (0.25 + 0.75 * self.lengths[identity] / self.average_length)
                     contributions[identity].append(idf * count * 2.2 / (count + normalization))
+        if algorithm == "overlap":
+            scores = {identity: count / len(terms) for identity, count in scores.items()}
         if algorithm != "overlap":
             # Preserve symmetric sums without rounding distinct scores into ties.
             scores = {identity: math.fsum(values) for identity, values in contributions.items()}
