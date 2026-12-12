@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: twenty-third iteration rejects duplicate JSON object members and bare NaN/Infinity/-Infinity across catalog, judgment and manifest inputs. Search, evaluation and sensitivity share the reader; malformed inputs must not silently change evidence or replace reports. Retrieval formulas and provisional labels remain unchanged. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. Query-level perturbation measurements do not change ranking, labels, parameters or the development-selected winner. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -117,6 +117,16 @@ The development-selected winner is **overlap**, unchanged after observing held-o
 Conversely, on streaming speech/diarization, overlap scores 0.944848 versus 0.932778 for both others. In browser/mobile intents, full token coverage produces overlap ties; the string-ID tie rule places judged relevant items at rank 5/6, while tfidf places them at rank 1/2. This does not establish that unjudged items are irrelevant. Per-query nearest-rank p95 spans **0.0774–2.4874 ms**. Tiny warm measurements exclude input verification, I/O and index construction, and do not establish end-to-end performance. Private evaluation artifacts retain exact per-query results and all loss rankings; the real catalog and its labels are deliberately not bundled. Reproduce the mechanics with your own catalog and judgments, not these synthetic fixtures as a substitute for the private benchmark.
 
 The source-reviewed splits have no identical query text, share two query tokens (`automation`, `code`; token-set Jaccard 2/26), and share five judged documents. These counts were verified by execution. The same reviewer saw both splits: this is a mechanical holdout, not a blind evaluation. Queries and labels were frozen before ranking; no parameters were tuned on these results.
+
+### Query-level resampling scope
+
+The private measurement enumerates all 256 equally weighted ordered draws of the four existing development queries, compressed into 35 count vectors with multinomial weights. Each draw selects by development nDCG, MRR and algorithm name only; held-out queries never enter sampling or selection. An independent ordered-draw enumeration checks winner counts. All 48 original query/algorithm metrics are cross-checked against the dense arithmetic oracle.
+
+For each split, three algorithm pairs and two metrics give 12 exploratory paired comparisons. Each enumerates all 16 sign assignments of four query differences and reports the fraction whose absolute sum is at least the observed one. Equality is included; zero differences retain all assignments. Exact rational arithmetic on frozen binary-float metrics avoids summation boundary drift. Synthetic boundaries cover all-positive, cancelling, zero and singleton differences, ties, opposing preferences and reversed queries. The smallest attainable two-sided fraction with four queries is 2/16.
+
+These perturbations describe the eight convenience queries and existing provisional labels, not a population winner probability, confidence interval, independent relevance judgment or demand. Sign exchangeability is unestablished and the exploratory fractions are not corrected for multiple comparisons. No parameters, labels or default winner change. Private per-query reports and real inputs are deliberately not redistributed; the synthetic examples cannot reproduce real-corpus conclusions or substitute for human review.
+
+Twenty-fifth-iteration observation: among the 256 development draws, overlap wins **129**, TF-IDF **95** and BM25 **32**; the unchanged original four-query selection remains overlap. The 12 two-sided sign-flip fractions span **0.25–1.0**, with the minimum on held-out overlap versus BM25 nDCG (mean difference **-0.131802**). These are descriptive results, not statistical superiority or population probabilities. Complete default checks pass 25/25 privately (35.797 seconds internally) and 22/22 in the isolated release (14.090 seconds); the measurement script takes 1.911 seconds. Private/isolated CLIs, compilation, frozen hashes and input preservation pass. All 24 real top-10 lists and quality metrics match the historical baseline. Durations are regression timings, not retrieval latency or future timeout guarantees.
 
 ## Limitations and next experiment
 
