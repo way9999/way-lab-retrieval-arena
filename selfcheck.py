@@ -292,6 +292,98 @@ class RetrievalChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "escapes"):
                 project.verify_inputs(catalog, manifest)
 
+    def test_malformed_inputs_are_errors_not_tracebacks(self):
+        bad_documents = [None, [], {}, {"id": None}, {"id": True}, {"id": []},
+                         {"id": " "}, {"id": "x", "full_name": 42},
+                         {"id": "x", "description": {}}, {"id": "x", "language": False},
+                         {"id": "x", "topics": "browser"}, {"id": "x", "topics": [1]}]
+        for document in bad_documents:
+            with self.subTest(document=document):
+                with self.assertRaises((ValueError, KeyError)):
+                    project.rank("browser", [document])
+        mutations = [
+            lambda j: j.update(queries={}),
+            lambda j: j.update(queries=[None]),
+            lambda j: j["queries"][0].update(id=[]),
+            lambda j: j["queries"][0].update(text=None),
+            lambda j: j["queries"][0].update(labels=None),
+            lambda j: j["queries"][0].update(labels=[None]),
+            lambda j: j["queries"][0]["labels"][0].update(id={}),
+            lambda j: j["queries"][0]["labels"][0].update(quote=42),
+            lambda j: j["queries"][0]["labels"][0].update(reason=42),
+        ]
+        for mutate in mutations:
+            changed = json.loads(json.dumps(self.judgments))
+            mutate(changed)
+            with self.assertRaises((ValueError, TypeError, KeyError)):
+                project.evaluate(self.documents, changed)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "project.py"
+            shutil.copyfile(BASE / "project.py", script)
+            catalog, judgments, hashes = (root / name for name in
+                                         ("catalog.json", "judgments.json", "hashes.json"))
+            cases = [({"bad": "root"}, self.judgments, None),
+                     ([{"id": "broken", "full_name": 42}], self.judgments, None),
+                     ([{"id": "broken", "topics": "browser"}], self.judgments, None),
+                     (self.documents, [], None),
+                     (self.documents, {"queries": [None]}, None),
+                     (self.documents, self.judgments, []),
+                     (self.documents, self.judgments, {"catalog.json": 42})]
+            for documents, labels, manifest in cases:
+                catalog.write_text(json.dumps(documents), encoding="utf-8")
+                judgments.write_text(json.dumps(labels), encoding="utf-8")
+                args = ["evaluate", "--catalog", str(catalog), "--judgments", str(judgments)]
+                if manifest is not None:
+                    hashes.write_text(json.dumps(manifest), encoding="utf-8")
+                    args += ["--hashes", str(hashes)]
+                process = subprocess.run([sys.executable, "-I", "-B", str(script), *args],
+                                         cwd=root, capture_output=True, text=True,
+                                         encoding="utf-8", timeout=10)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertEqual(process.stdout, "")
+                self.assertIn("error:", process.stderr)
+                self.assertNotIn("Traceback", process.stderr)
+
+    def test_evaluate_output_cannot_overwrite_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "project.py"
+            shutil.copyfile(BASE / "project.py", script)
+            catalog, judgments, hashes, sidecar = (root / name for name in
+                ("catalog.json", "judgments.json", "hashes.json", "provenance.txt"))
+            catalog.write_text(json.dumps(self.documents), encoding="utf-8")
+            judgments.write_text(json.dumps(self.judgments), encoding="utf-8")
+            sidecar.write_text("Synthetic provenance, not real source evidence.", encoding="utf-8")
+            hashes.write_text(json.dumps({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                          for path in (catalog, sidecar)}), encoding="utf-8")
+            originals = {path: path.read_bytes() for path in (catalog, judgments, hashes, sidecar)}
+            alias = root / "catalog-alias.json"
+            alias.hardlink_to(catalog)
+            (root / "nested").mkdir()
+            for output in (catalog, judgments, hashes, sidecar, alias,
+                           root / "nested" / ".." / "catalog.json"):
+                process = subprocess.run(
+                    [sys.executable, "-I", "-B", str(script), "evaluate", "--catalog", str(catalog),
+                     "--judgments", str(judgments), "--hashes", str(hashes), "--output", str(output)],
+                    cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn("output must not overwrite an input file", process.stderr)
+                self.assertEqual(process.stdout, "")
+                for path, content in originals.items():
+                    self.assertEqual(path.read_bytes(), content)
+            # A distinct output remains usable, including existing output files.
+            output = root / "result.json"
+            output.write_text("old report", encoding="utf-8")
+            process = subprocess.run(
+                [sys.executable, "-I", "-B", str(script), "evaluate", "--catalog", str(catalog),
+                 "--judgments", str(judgments), "--hashes", str(hashes), "--output", str(output)],
+                cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(report, json.loads(process.stdout))
+            self.assertEqual(report["aggregates"]["held_out"]["bm25"]["mrr"], 1)
+
     def test_isolated_release_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

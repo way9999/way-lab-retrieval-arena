@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: fifth iteration adds an independent dense arithmetic oracle; production algorithms, frozen judgments and fourth-iteration real-corpus measurements remain unchanged. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: seventh iteration fixes malformed-input CLI tracebacks and prevents evaluation output from overwriting its inputs. Independent arithmetic oracles and the scoped fourth-iteration real-corpus measurements remain. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -27,7 +27,7 @@ python project.py evaluate --catalog catalog.json --judgments judgments.json --h
 
 ## Input and API
 
-Catalog: JSON array of objects with unique `id`, optional `full_name`, nullable `description`, string-array `topics`, nullable `language`. See the synthetic example. Retrieval uses the repository basename, description, topics and language without field weights. Owner, popularity, discovery queries, source review labels and URLs are not indexed. Returned documents retain user-supplied fields; redact your inputs before sharing outputs.
+Catalog: JSON array of objects with unique `id` (nonempty string or integer, not boolean), optional string `full_name`, nullable string `description`, nullable string-array `topics`, nullable string `language`. See the synthetic example. Retrieval uses the repository basename, description, topics and language without field weights. Owner, popularity, discovery queries, source review labels and URLs are not indexed. Returned documents retain user-supplied fields; redact your inputs before sharing outputs.
 
 Judgments: an object with `status` and nonempty `queries`. Each query has unique `id`, `split` (`development` or `held_out`), nonempty `text`, an intent, and `labels`. Each label has document `id`, integer `grade` (0 unrelated, 1 partial, 2 directly relevant), an exact nonempty description `quote` and a nonempty `reason`. Both splits and at least one positive label per query are required. Quotation validation proves provenance, not relevance. The tool does not produce relevance truth.
 
@@ -41,6 +41,8 @@ report = evaluate(documents, judgments)
 ```
 
 Hits contain string `id`, positive `score`, original `document`; ties use string ID, independent of input order. Repeated query terms are deduplicated. Empty/punctuation-only queries, no shared terms, empty catalogs and zero limits produce no hits. Negative/noninteger limits, duplicate IDs, invalid evidence and unknown algorithms are errors. CLI emits JSON; errors exit 2. No hidden corpus fallback.
+
+Malformed catalog/judgment structures and invalid hash digests produce CLI errors (exit 2), not tracebacks. `evaluate --output` must be distinct from the catalog, judgments, hash manifest and every manifest-listed input. Normalized paths and hard-link aliases are protected; a distinct report file may be replaced. This is a local accidental-overwrite guard, not an atomic defense against concurrent hostile filesystem changes.
 
 Tokenizer: Unicode NFKC + casefold, alphanumeric runs; underscores/punctuation separate terms. No stop list, stemming, phrase matching, synonym expansion or Chinese segmentation; `C++` becomes `c`.
 
@@ -98,3 +100,7 @@ The fifth iteration adds a test-only dense oracle in `selfcheck.py`: character-b
 Final fifth-iteration verification: all 14 workspace checks passed in 13.122 seconds, including input hashes and the real-corpus oracle; all 11 checks in a six-file isolated release copy passed in 9.647 seconds. Compilation and isolated search/evaluate CLIs passed. The verification wrapper hit outer/subprocess deadlines during redundant orchestration; separate release execution passed without production changes. Complete private logs retain those execution limits; none are presented as benchmark failures.
 
 For stricter import isolation, `python -I -B selfcheck.py` loads its adjacent implementation by file location rather than relying on the current directory or module search path. The release directory contains only the six listed source, documentation, license and synthetic fixture files; real-corpus inputs and evaluation outputs are not included.
+
+Seventh-iteration crash regressions use actual subprocesses with malformed user catalogs, judgments and manifests. Overwrite regressions preserve every input byte while attempting output to the catalog, judgments, manifest, a verified sidecar, a hard-link alias and a normalized parent-directory path; a separate existing report still evaluates successfully. Fixtures are synthetic and establish input safety only, not relevance or demand. Frozen-corpus arithmetic and relevance limitations above are unchanged.
+
+Seventh-iteration verification: 16/16 workspace checks passed in 17.293 seconds, including frozen-input hashes and the real-corpus oracle. All 13 release checks passed in a six-file isolated copy in 15.509 seconds; isolated search and evaluation commands passed. These are regression checks, not new ranking-quality or latency measurements.

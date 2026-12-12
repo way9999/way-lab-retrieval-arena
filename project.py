@@ -17,6 +17,28 @@ import unicodedata
 ALGORITHMS = ("overlap", "tfidf", "bm25")
 
 
+def identifier(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).strip():
+        raise ValueError("id must be a nonempty string or integer")
+    return str(value)
+
+
+def validate_document(document):
+    if not isinstance(document, dict):
+        raise ValueError("catalog entries must be objects")
+    identity = identifier(document["id"])
+    if not isinstance(document.get("full_name", ""), str):
+        raise ValueError("full_name must be a string")
+    for field in ("description", "language"):
+        if document.get(field) is not None and not isinstance(document[field], str):
+            raise ValueError(field + " must be a string or null")
+    topics = document.get("topics")
+    if topics is not None and (not isinstance(topics, list)
+                               or any(not isinstance(topic, str) for topic in topics)):
+        raise ValueError("topics must be an array of strings or null")
+    return identity
+
+
 def tokenize(text):
     """NFKC + casefold; Unicode alphanumeric runs, excluding underscores."""
     if not isinstance(text, str):
@@ -38,7 +60,7 @@ class Index:
         self.lengths = {}
         self.postings = defaultdict(list)
         for document in documents:
-            identity = str(document["id"])
+            identity = validate_document(document)
             if identity in self.documents:
                 raise ValueError("duplicate document id: " + identity)
             self.documents[identity] = document
@@ -104,28 +126,37 @@ def metrics(identities, grades):
 
 
 def validate_judgments(index, judgments):
+    if not isinstance(judgments, dict):
+        raise ValueError("judgments must be an object")
     queries = judgments["queries"]
-    if not queries:
-        raise ValueError("judgments must contain queries")
+    if not isinstance(queries, list) or not queries:
+        raise ValueError("judgments must contain a nonempty queries array")
     query_ids = set()
     for query in queries:
-        if query["id"] in query_ids:
+        if not isinstance(query, dict):
+            raise ValueError("queries must be objects")
+        query_id = identifier(query["id"])
+        if query_id in query_ids:
             raise ValueError("duplicate query id")
-        query_ids.add(query["id"])
+        query_ids.add(query_id)
         if query["split"] not in ("development", "held_out") or not tokenize(query["text"]):
             raise ValueError("invalid split or empty query")
+        if not isinstance(query["labels"], list):
+            raise ValueError("labels must be an array")
         seen = set()
         for label in query["labels"]:
-            identity = str(label["id"])
+            if not isinstance(label, dict):
+                raise ValueError("labels must be objects")
+            identity = identifier(label["id"])
             if identity in seen or identity not in index.documents:
                 raise ValueError("duplicate or missing labeled document: " + identity)
             seen.add(identity)
             if type(label["grade"]) is not int or label["grade"] not in (0, 1, 2):
                 raise ValueError("grades must be 0, 1, or 2")
             evidence = label["quote"]
-            if not evidence or evidence not in (index.documents[identity].get("description") or ""):
+            if not isinstance(evidence, str) or not evidence or evidence not in (index.documents[identity].get("description") or ""):
                 raise ValueError("quote must be an exact nonempty description substring")
-            if not label["reason"].strip():
+            if not isinstance(label["reason"], str) or not label["reason"].strip():
                 raise ValueError("label requires a rationale")
         if not any(label["grade"] > 0 for label in query["labels"]):
             raise ValueError("each query needs at least one positive judgment")
@@ -210,16 +241,29 @@ def verify_inputs(catalog, manifest):
     """Verify every manifest entry; paths must remain inside the catalog directory."""
     root = Path(catalog).resolve().parent
     hashes = json.loads(Path(manifest).read_text(encoding="utf-8"))
+    if not isinstance(hashes, dict):
+        raise ValueError("hash manifest must be an object")
     if Path(catalog).name not in hashes:
         raise ValueError("catalog absent from hash manifest")
     for name, expected in hashes.items():
+        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise ValueError("manifest digests must be SHA-256 hex strings")
         path = (root / name).resolve()
         if not path.is_relative_to(root):
             raise ValueError("manifest path escapes input directory")
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
-        if actual != expected:
+        if actual != expected.lower():
             raise ValueError("SHA-256 mismatch: " + name)
     return hashes
+
+
+def protect_inputs(output, inputs):
+    """Reject path, symlink and hard-link aliases before any output write."""
+    target = output.resolve()
+    for source in inputs:
+        source = source.resolve()
+        if target == source or (target.exists() and target.samefile(source)):
+            raise ValueError("output must not overwrite an input file")
 
 
 def main(argv=None):
@@ -240,7 +284,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         verified = verify_inputs(args.catalog, args.hashes) if args.hashes else None
+        if args.command == "evaluate" and args.output:
+            inputs = [args.catalog, args.judgments]
+            if args.hashes:
+                inputs += [args.hashes, *(args.catalog.resolve().parent / name for name in verified)]
+            protect_inputs(args.output, inputs)
         documents = json.loads(args.catalog.read_text(encoding="utf-8"))
+        if not isinstance(documents, list):
+            raise ValueError("catalog must be an array of objects")
         if args.command == "search":
             result = Index(documents).rank(args.query, args.limit, args.algorithm)
         else:
