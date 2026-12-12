@@ -262,11 +262,24 @@ def evaluate(documents, judgments):
             "per_query": rows}
 
 
+def reject_constant(value):
+    raise ValueError("nonstandard JSON constant: " + value)
+
+
+def unique_members(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object member")
+        result[key] = value
+    return result
+
+
 def load_json(path):
-    """Keep decoder nesting exhaustion within the invalid-input contract."""
+    """Reject ambiguous members, non-JSON constants and decoder exhaustion."""
     text = path.read_text(encoding="utf-8")
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=reject_constant, object_pairs_hook=unique_members)
     except RecursionError as error:
         raise ValueError("JSON nesting exceeds decoder capacity") from error
 

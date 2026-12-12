@@ -675,6 +675,81 @@ class RetrievalChecks(unittest.TestCase):
                 self.assertIn("error:", process.stderr)
                 self.assertNotIn("Traceback", process.stderr)
 
+    def test_strict_json_inputs_preserve_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("project.py", "sensitivity.py"):
+                shutil.copyfile(BASE / name, root / name)
+            catalog, judgments, hashes, output = (root / name for name in
+                ("catalog.json", "judgments.json", "hashes.json", "report.json"))
+            valid_catalog = json.dumps(self.documents)
+            valid_judgments = json.dumps(self.judgments)
+            # Equal duplicates and escape-equivalent keys must also be rejected.
+            invalid = [(constant, "nonstandard JSON constant")
+                       for constant in ("NaN", "Infinity", "-Infinity")]
+            invalid += [(raw, "duplicate JSON object member") for raw in
+                        ('{"x":0,"x":2}', '{"x":2,"x":2}', '{"x":0,"\\u0078":2}')]
+            commands = [
+                ["project.py", "search", "unretrievableword"],
+                ["project.py", "evaluate", "--judgments", str(judgments)],
+                ["project.py", "evaluate", "--judgments", str(judgments), "--output", str(output)],
+                ["sensitivity.py", "--judgments", str(judgments), "--output", str(output)]]
+            for target in (catalog, judgments, hashes):
+                for raw, message in invalid:
+                    for command in commands:
+                        if target == judgments and command[1] == "search":
+                            continue
+                        with self.subTest(target=target.name, raw=raw, command=command):
+                            catalog.write_text(valid_catalog, encoding="utf-8")
+                            judgments.write_text(valid_judgments, encoding="utf-8")
+                            digest = hashlib.sha256(catalog.read_bytes()).hexdigest()
+                            hashes.write_text(json.dumps({catalog.name: digest}), encoding="utf-8")
+                            if target == catalog:
+                                changed = json.loads(valid_catalog)
+                                changed[0]["metadata"] = "RAW_SENTINEL"
+                                payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
+                            elif target == judgments:
+                                changed = json.loads(valid_judgments)
+                                changed["metadata"] = "RAW_SENTINEL"
+                                payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
+                            elif message == "duplicate JSON object member":
+                                payload = '{"catalog.json":"wrong","catalog.json":"' + digest + '"}'
+                            else:
+                                payload = '{"catalog.json":' + raw + '}'
+                            target.write_text(payload, encoding="utf-8")
+                            output.write_bytes(b"existing report")
+                            originals = {p: p.read_bytes() for p in (catalog, judgments, hashes, output)}
+                            arguments = [sys.executable, "-I", "-B", str(root / command[0]),
+                                         *command[1:], "--catalog", str(catalog)]
+                            if target == hashes:
+                                arguments += ["--hashes", str(hashes)]
+                            process = run_cli(arguments, cwd=root, capture_output=True, text=True)
+                            self.assertEqual(process.returncode, 2, process.stderr)
+                            self.assertEqual(process.stdout, "")
+                            self.assertIn(message, process.stderr)
+                            self.assertNotIn("Traceback", process.stderr)
+                            self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+            # Strings are not constants; repeated keys in distinct objects are legal.
+            controls = [{"x": "NaN"}, {"x": "Infinity"}, {"x": "-Infinity"},
+                        {"X": 1, "x": 2}, {"nested": {"x": 1}}, {"nested": {"x": 2}}]
+            documents = json.loads(valid_catalog)
+            documents[0]["metadata"] = controls
+            catalog.write_text(json.dumps(documents), encoding="utf-8")
+            labels = json.loads(valid_judgments)
+            labels["metadata"] = controls
+            judgments.write_text(json.dumps(labels), encoding="utf-8")
+            hashes.write_text(json.dumps({catalog.name: hashlib.sha256(catalog.read_bytes()).hexdigest()}),
+                              encoding="utf-8")
+            self.assertEqual(project.load_json(catalog), documents)
+            for command in commands:
+                process = run_cli([sys.executable, "-I", "-B", str(root / command[0]), *command[1:],
+                                   "--catalog", str(catalog), "--hashes", str(hashes)],
+                                  cwd=root, capture_output=True, text=True)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                response = json.loads(process.stdout)
+                if "--output" in command:
+                    self.assertEqual(json.loads(output.read_text(encoding="utf-8")), response)
+
     def test_deep_json_inputs_preserve_files_and_exit_cleanly(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
