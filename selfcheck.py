@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import itertools
 import math
 from pathlib import Path
 import random
@@ -172,6 +173,59 @@ class RetrievalChecks(unittest.TestCase):
         self.assertAlmostEqual(index.rank("alpha")[0]["score"], expected)
         self.assertAlmostEqual(index.rank("alpha", algorithm="tfidf")[0]["score"], 1)
 
+    def test_tfidf_symmetric_frequency_ties(self):
+        terms = ("alpha", "beta", "gamma")
+        documents = [{"id": chr(97 + number), "description": " ".join(
+            term for term, count in zip(terms, counts) for _ in range(count))}
+            for number, counts in enumerate(itertools.permutations((1, 2, 3)))]
+        expected_ids = [document["id"] for document in documents]
+        expected_score = (3 + math.log(2) + math.log(3)) / math.sqrt(
+            3 * math.fsum((1 + math.log(count)) ** 2 for count in (1, 2, 3)))
+        for ordering in (documents, list(reversed(documents)),
+                         [dict(d, description=" ".join(reversed(d["description"].split())))
+                          for d in documents]):
+            index = project.Index(ordering)
+            for query in ("alpha beta gamma", "gamma beta alpha", "beta alpha gamma alpha"):
+                hits = index.rank(query, algorithm="tfidf")
+                self.assertEqual([hit["id"] for hit in hits], expected_ids)
+                self.assertEqual(len({hit["score"] for hit in hits}), 1)
+                self.assertAlmostEqual(hits[0]["score"], expected_score, places=15)
+                self.assertEqual(index.rank(query, 1, "tfidf"), hits[:1])
+        # A genuinely different cosine must not be merged into a tolerance tie.
+        unequal = [{"id": "a", "description": "alpha beta beta"},
+                   {"id": "b", "description": "alpha beta"}]
+        hits = project.Index(unequal).rank("alpha beta", algorithm="tfidf")
+        self.assertEqual([hit["id"] for hit in hits], ["b", "a"])
+        self.assertGreater(hits[0]["score"], hits[1]["score"])
+        labels = [{"id": d["id"], "grade": 2 if d["id"] == "a" else 0,
+                   "quote": d["description"], "reason": "Synthetic tie regression."}
+                  for d in documents]
+        report = project.evaluate(documents, {"queries": [
+            {"id": split, "split": split, "text": "alpha beta gamma", "labels": labels}
+            for split in ("development", "held_out")]})
+        for row in report["per_query"]:
+            if row["algorithm"] == "tfidf":
+                self.assertEqual([hit["id"] for hit in row["top10"]], expected_ids)
+                self.assertEqual(row["ndcg_at_10"], 1)
+                self.assertEqual(row["mrr"], 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(BASE / "project.py", root / "project.py")
+            catalog = root / "catalog.json"
+            # Replay the exact two-document feedback, plus reversed input and query.
+            pair = [documents[0], documents[-1]]
+            for ordering in (pair, list(reversed(pair))):
+                catalog.write_text(json.dumps(ordering), encoding="utf-8")
+                for query in ("alpha beta gamma", "gamma beta alpha"):
+                    process = subprocess.run(
+                        [sys.executable, "-I", "-B", str(root / "project.py"), "search", query,
+                         "--catalog", str(catalog), "--algorithm", "tfidf"], cwd=root,
+                        capture_output=True, text=True, encoding="utf-8", timeout=10)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    hits = json.loads(process.stdout)
+                    self.assertEqual([hit["id"] for hit in hits], ["a", "f"])
+                    self.assertEqual(hits[0]["score"], hits[1]["score"])
+
     def test_metrics_known_values_and_full_mrr(self):
         grades = {"a": 2, "b": 1}
         measured = project.metrics(["unjudged", "b", "a"], grades)
@@ -295,6 +349,7 @@ class RetrievalChecks(unittest.TestCase):
     def test_malformed_inputs_are_errors_not_tracebacks(self):
         bad_documents = [None, [], {}, {"id": None}, {"id": True}, {"id": []},
                          {"id": " "}, {"id": "x", "full_name": 42},
+                         {"id": "x", "full_name": None},
                          {"id": "x", "description": {}}, {"id": "x", "language": False},
                          {"id": "x", "topics": "browser"}, {"id": "x", "topics": [1]}]
         for document in bad_documents:
@@ -326,6 +381,7 @@ class RetrievalChecks(unittest.TestCase):
             cases = [({"bad": "root"}, self.judgments, None),
                      ([{"id": "broken", "full_name": 42}], self.judgments, None),
                      ([{"id": "broken", "topics": "browser"}], self.judgments, None),
+                     ([{"id": "broken", "full_name": None}], self.judgments, None),
                      (self.documents, [], None),
                      (self.documents, {"queries": [None]}, None),
                      (self.documents, self.judgments, []),

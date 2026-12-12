@@ -72,11 +72,12 @@ class Index:
         self.average_length = sum(self.lengths.values()) / self.size if self.size else 0.0
         self.idf = {term: math.log((1 + self.size) / (1 + len(rows))) + 1
                     for term, rows in self.postings.items()}
-        norm_squared = defaultdict(float)
+        norm_squared = defaultdict(list)
         for term, rows in self.postings.items():
             for identity, count in rows:
-                norm_squared[identity] += ((1 + math.log(count)) * self.idf[term]) ** 2
-        self.norms = {identity: math.sqrt(value) for identity, value in norm_squared.items()}
+                norm_squared[identity].append(((1 + math.log(count)) * self.idf[term]) ** 2)
+        self.norms = {identity: math.sqrt(math.fsum(values))
+                      for identity, values in norm_squared.items()}
 
     def rank(self, query, limit=10, algorithm="bm25"):
         if algorithm not in ALGORITHMS:
@@ -87,7 +88,9 @@ class Index:
         if not terms or not limit or not self.size:
             return []
         scores = defaultdict(float)
-        query_norm = math.sqrt(sum(self.idf[t] ** 2 for t in terms if t in self.idf))
+        if algorithm == "tfidf":
+            contributions = defaultdict(list)
+            query_norm = math.sqrt(math.fsum(self.idf[t] ** 2 for t in terms if t in self.idf))
         for term in sorted(terms):
             rows = self.postings.get(term, ())
             if algorithm == "bm25":
@@ -96,12 +99,15 @@ class Index:
                 if algorithm == "overlap":
                     scores[identity] += 1.0 / len(terms)
                 elif algorithm == "tfidf":
-                    scores[identity] += ((1 + math.log(count)) * self.idf[term] ** 2
-                                         / (self.norms[identity] * query_norm))
+                    contributions[identity].append((1 + math.log(count)) * self.idf[term] ** 2
+                                                   / (self.norms[identity] * query_norm))
                 else:
                     # Fixed, conventional parameters; no held-out tuning.
                     normalization = 1.2 * (0.25 + 0.75 * self.lengths[identity] / self.average_length)
                     scores[identity] += idf * count * 2.2 / (count + normalization)
+        if algorithm == "tfidf":
+            # Preserve symmetric sums without rounding distinct scores into ties.
+            scores = {identity: math.fsum(values) for identity, values in contributions.items()}
         best = heapq.nsmallest(limit, scores, key=lambda identity: (-scores[identity], identity))
         return [{"id": identity, "score": scores[identity], "document": self.documents[identity]}
                 for identity in best]
