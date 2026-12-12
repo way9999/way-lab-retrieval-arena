@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and provisional-label limitations. Reports preserve previous contents on controlled write, close or replacement failures. The current private measurement removes each normalized query term once without changing retrieval code, judgments or deployed query behavior. Historical latency and field-ablation measurements retain their original scope. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and provisional-label limitations. Reports preserve previous contents on controlled write, close or replacement failures. The current private iteration measures fixed-depth review workload and algorithm-exclusive pooled candidates without changing retrieval, judgments or deployed query behavior. Historical latency, field-ablation and query-term-omission measurements retain their original scope. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -251,7 +251,22 @@ Independent dense arithmetic checks cover 144 complete rankings and metrics; the
 
 ## Current verification scope
 
-The current query-term measurement leaves retrieval code, all frozen catalog inputs, provisional judgments, fixed parameters and the development-selected winner unchanged. Complete default selfchecks, isolated search/evaluate/sensitivity commands, the latest original independent synthetic feedback, all 24 historical real-corpus quality/top-ten rows and frozen hashes are checked by the private iteration verifier. These are bounded regression checks, not independent relevance review, demand evidence or latency measurements. Private scripts, copied targets, original inputs and per-query outputs are excluded from this release.
+The current private measurement leaves retrieval code, all frozen inputs, provisional judgments, fixed parameters and the development-selected winner unchanged. It compares fixed top-1/3/5/10/20/50 unions over eight existing queries on 4,081 frozen entries. Counts are query/document pairs, not globally unique repositories. Judged includes grade zero; unknown candidates are not negatives. Exclusive means absent from the other two algorithms at the same depth, not uniquely relevant. Coverage of existing positives is not recall over unknown relevant documents. Held-out results select no depth, algorithm or labels.
+
+Independent dense formulas check 24 complete rankings and identical reversed-input outputs. Independent rank-membership enumeration checks 48 pool rows; depth ten is compared with the production evaluator's pool. Hand-enumerated synthetic cases exercise grade zero, exclusive/shared/all-shared candidates, missing positives, empty scorers, short rankings and depth boundaries. Actual synthetic retrieval also covers normalization, repetition, OOV, no hits and input preservation. Complete default selfchecks, isolated CLI consumers, latest original feedback, frozen hashes and all 24 historical real top-ten/quality rows are checked by the private verifier. Per-document outputs and private scripts are excluded. This is review-workload measurement, not human relevance adjudication, unknown-relevance recall, a confidence interval, retrieval latency or demand evidence. Independent human review remains outstanding.
+
+Observed fixed-depth scope across all eight private queries (23 existing provisional positive query/document judgments):
+
+| Per-algorithm depth | Pooled query/document pairs | Judged (including grade 0) | Unknown | Existing positives in pool /23 |
+|---|---:|---:|---:|---:|
+| 1 | 13 | 6 | 7 | 6 |
+| 3 | 44 | 10 | 34 | 10 |
+| 5 | 67 | 12 | 55 | 12 |
+| 10 | 125 | 15 | 110 | 14 |
+| 20 | 252 | 19 | 233 | 18 |
+| 50 | 627 | 23 | 604 | 22 |
+
+At depth ten, overlap/TF-IDF/BM25 contribute **25/18/8** exclusive pairs, including **2/0/0** already-positive judgments. Every exclusive TF-IDF/BM25 candidate is unjudged, so zero known positives does not establish zero value. Depth fifty still misses one known positive; these counts do not certify pool completeness. Measurement takes 5.559 seconds. Complete default private/isolated selfchecks pass **29/29 (11.164 seconds internally) / 26/26 (7.285 seconds)**; latest original feedback replay, isolated CLI consumers, frozen hashes, historical rankings and depth-ten pool integration pass. Durations describe regression execution, not retrieval latency. No labels, deployed ranking or selected winner change; independent human review is still needed.
 
 ## Single-query-term omission scope
 
