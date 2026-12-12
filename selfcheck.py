@@ -397,6 +397,16 @@ class RetrievalChecks(unittest.TestCase):
                 project.rank("browser", self.documents, limit)
         with self.assertRaises(ValueError):
             project.Index(self.documents).rank("browser", algorithm="stars")
+        # Reuse one index across cold/no-hit, alternating and repeated scorers.
+        # TF-IDF statistics are lazy; their first use must not change other ranks.
+        for documents in (self.documents, [], [{"id": "empty", "description": None}]):
+            index = project.Index(documents)
+            oracle = DenseOracle(documents)
+            for algorithm in ("bm25", "overlap", "tfidf", "bm25", "tfidf", "overlap"):
+                self.assertEqual(index.rank("missingtoken", algorithm=algorithm), [])
+                for query in ("", "browser automation CLI", "persistent SQLite"):
+                    assert_oracle_ranking(self, index.rank(query, 10, algorithm),
+                                         oracle.rank(query, algorithm)[:10])
 
     def test_ordering_popularity_and_untrusted_metadata(self):
         documents = [{"id": "b", "full_name": "x/tool", "description": "memory"},

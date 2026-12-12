@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. Private measurement now distinguishes fresh-process CLI wall time from the historical warm top-10 timings; ranking, labels and parameters are unchanged. Evaluation includes cross-split equivalent queries and candidate-support diagnostics. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. TF-IDF statistics are now cached on first use so BM25/overlap searches avoid unrelated norm preparation; evaluation still includes all scorer preparation in index-build time. Historical CLI and warm timings retain their original scope, not post-change speedup evidence. Ranking, labels and parameters are unchanged. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -59,6 +59,14 @@ Three fixed lexical algorithms share the same text:
 - `overlap`: fraction of unique query terms matched.
 - `tfidf`: cosine similarity with log TF and smoothed IDF.
 - `bm25`: positive IDF, k1=1.2, b=0.75.
+
+`Index.idf` and `Index.norms` retain their public names but are cached on first access. Constructing an index or searching with BM25/overlap no longer computes TF-IDF document norms. The first TF-IDF search pays that preparation cost; later searches reuse it. Evaluation explicitly prepares all scorers before recording `index_build_ms`, so its seven-call warm timing does not conceal lazy setup. Treat the index as a read-only snapshot; this does not add mutable-index or concurrent-initialization guarantees. Mixed-order/repeated searches, first no-hit searches and empty catalogs are checked against the independent dense oracle. Existing ranking, evaluation, sensitivity and CLI regressions remain intact.
+
+Forty-first private iteration measures paired pre-change/current construction-plus-first-search on a small synthetic catalog, separately reporting warmed TF-IDF calls with all samples retained. It then measures the current full frozen catalog once and checks all 24 query/algorithm rankings and quality against the oracle/history. Historical real CLI values below are not rerun baselines or post-change measurements. Synthetic timing is not real-corpus speedup, relevance or demand evidence; private benchmark inputs and per-document outputs are not redistributed.
+
+Observed small synthetic scope: 160 documents, seven samples per case; median construction plus first search (before → current, ms): overlap **7.1121 → 4.9448**, BM25 **7.0480 → 5.3697**, TF-IDF **7.3859 → 7.3268**. All 42 rankings agree with the independent oracle and complete three-algorithm outputs match the pre-change implementation exactly. Warm TF-IDF medians are **0.2877 → 0.3561 ms**: this sample is slower, so this is not an across-the-board speedup or significance claim. System noise is uncontrolled.
+
+One final current-only 4,081-entry in-process measurement builds the shared index in **201.161 ms**; the first existing query, in BM25/overlap/TF-IDF order, takes **1.5461 / 0.7483 / 82.0390 ms**, with TF-IDF including first-use preparation. These are not paired real-corpus speedup, CLI wall time, cold-cache latency or repeated-query uncertainty. All 24 full real rankings pass the dense oracle; historical top-ten lists/nDCG/MRR and development winner are unchanged. Complete private/isolated selfchecks pass **28/28 / 25/25**, alongside original feedback, CLI consumers, compilation, frozen hashes and release hygiene. Independent human review remains missing; no private catalog, judgments or per-document benchmark outputs are included.
 
 nDCG@10 uses exponential gain `2^grade - 1`. MRR uses the entire positive-score ranking and the first grade > 0 hit, not just ten hits. Unjudged documents count as zero **only as an incomplete-pool convention**, not a claim of irrelevance. Reports include judged@10 and per-query top ten with nullable grades. Choose the winner only on development nDCG, then MRR, then algorithm name; report both splits and every query on which another algorithm beats that winner in nDCG.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from functools import cached_property
 import hashlib
 import heapq
 import json
@@ -70,14 +71,20 @@ class Index:
                 self.postings[term].append((identity, count))
         self.size = len(self.documents)
         self.average_length = sum(self.lengths.values()) / self.size if self.size else 0.0
-        self.idf = {term: math.log((1 + self.size) / (1 + len(rows))) + 1
-                    for term, rows in self.postings.items()}
+
+    @cached_property
+    def idf(self):
+        return {term: math.log((1 + self.size) / (1 + len(rows))) + 1
+                for term, rows in self.postings.items()}
+
+    @cached_property
+    def norms(self):
         norm_squared = defaultdict(list)
         for term, rows in self.postings.items():
             for identity, count in rows:
                 norm_squared[identity].append(((1 + math.log(count)) * self.idf[term]) ** 2)
-        self.norms = {identity: math.sqrt(math.fsum(values))
-                      for identity, values in norm_squared.items()}
+        return {identity: math.sqrt(math.fsum(values))
+                for identity, values in norm_squared.items()}
 
     def rank(self, query, limit=10, algorithm="bm25"):
         if algorithm not in ALGORITHMS:
@@ -181,6 +188,8 @@ def evaluate(documents, judgments):
     """Evaluate supplied judgments, not ground truth; report incomplete-pool scope."""
     start = time.perf_counter_ns()
     index = documents if isinstance(documents, Index) else Index(documents)
+    # Evaluation compares all scorers; include lazy TF-IDF preparation in build time.
+    index.norms
     build_ms = (time.perf_counter_ns() - start) / 1e6
     validate_judgments(index, judgments)
     queries = judgments["queries"]
