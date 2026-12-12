@@ -88,8 +88,9 @@ class Index:
         if not terms or not limit or not self.size:
             return []
         scores = defaultdict(float)
-        if algorithm == "tfidf":
+        if algorithm != "overlap":
             contributions = defaultdict(list)
+        if algorithm == "tfidf":
             query_norm = math.sqrt(math.fsum(self.idf[t] ** 2 for t in terms if t in self.idf))
         for term in sorted(terms):
             rows = self.postings.get(term, ())
@@ -104,8 +105,8 @@ class Index:
                 else:
                     # Fixed, conventional parameters; no held-out tuning.
                     normalization = 1.2 * (0.25 + 0.75 * self.lengths[identity] / self.average_length)
-                    scores[identity] += idf * count * 2.2 / (count + normalization)
-        if algorithm == "tfidf":
+                    contributions[identity].append(idf * count * 2.2 / (count + normalization))
+        if algorithm != "overlap":
             # Preserve symmetric sums without rounding distinct scores into ties.
             scores = {identity: math.fsum(values) for identity, values in contributions.items()}
         best = heapq.nsmallest(limit, scores, key=lambda identity: (-scores[identity], identity))
@@ -331,7 +332,9 @@ def main(argv=None):
             judgments = load_json(args.judgments)
             result = evaluate(documents, judgments)
             result["verified_inputs"] = verified
-        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        # Escapes preserve arbitrary JSON strings without lossy terminal encodings
+        # or UTF-8 encoding failures after an existing report has been opened.
+        text = json.dumps(result, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
         if args.command == "evaluate" and args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(text, encoding="utf-8")

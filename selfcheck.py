@@ -1,4 +1,8 @@
 """Deterministic consumer-visible checks, including an isolated public CLI."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import os
+import runpy
 import hashlib
 import importlib.util
 import json
@@ -20,7 +24,44 @@ else:
     project = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(project)
 
+if __package__:
+    from . import sensitivity
+else:
+    sensitivity_spec = importlib.util.spec_from_file_location("sensitivity", Path(__file__).with_name("sensitivity.py"))
+    sensitivity = importlib.util.module_from_spec(sensitivity_spec)
+    sensitivity_spec.loader.exec_module(sensitivity)
+
 BASE = Path(__file__).resolve().parent
+
+
+def run_cli(arguments, *, cwd, capture_output, text=False, encoding=None, timeout=None):
+    """Replay the real script entry without per-case interpreter startup.
+
+    No process isolation or timeout enforcement here. Deep-decoder regressions
+    and the isolated-release smoke test still use real subprocesses.
+    """
+    script_at = next(i for i in range(1, len(arguments)) if not arguments[i].startswith("-"))
+    argv, old_cwd, old_bytecode = sys.argv, Path.cwd(), sys.dont_write_bytecode
+    stdout_bytes, stderr_bytes = io.BytesIO(), io.BytesIO()
+    stdout = io.TextIOWrapper(stdout_bytes, encoding="utf-8", write_through=True)
+    stderr = io.TextIOWrapper(stderr_bytes, encoding="utf-8", write_through=True)
+    code = 0
+    try:
+        sys.argv = [str(value) for value in arguments[script_at:]]
+        sys.dont_write_bytecode = True
+        os.chdir(cwd)
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                runpy.run_path(sys.argv[0], run_name="__main__")
+            except SystemExit as error:
+                code = error.code if error.code is not None else 0
+    finally:
+        sys.argv, sys.dont_write_bytecode = argv, old_bytecode
+        os.chdir(old_cwd)
+    out, err = stdout_bytes.getvalue(), stderr_bytes.getvalue()
+    if text or encoding:
+        out, err = out.decode(encoding or "utf-8"), err.decode(encoding or "utf-8")
+    return subprocess.CompletedProcess(arguments, code, out, err)
 
 
 class DenseOracle:
@@ -116,6 +157,87 @@ class RetrievalChecks(unittest.TestCase):
     def setUp(self):
         self.documents = json.loads((BASE / "example_catalog.json").read_text(encoding="utf-8"))
         self.judgments = json.loads((BASE / "example_judgments.json").read_text(encoding="utf-8"))
+
+    def test_judgment_omission_sensitivity(self):
+        documents = [{"id": "a", "description": "alpha beta " + "filler " * 10},
+                     {"id": "b", "description": "alpha beta"},
+                     {"id": "c", "description": "gamma"}]
+        queries = [
+            {"id": "dev", "split": "development", "text": "alpha beta", "labels": [
+                {"id": identity, "grade": grade, "quote": documents[number]["description"],
+                 "reason": "Synthetic metric sensitivity, not relevance evidence."}
+                for number, (identity, grade) in enumerate((("a", 2), ("b", 1), ("c", 0)))]},
+            {"id": "held", "split": "held_out", "text": "missing", "labels": [
+                {"id": "c", "grade": 2, "quote": "gamma", "reason": "Synthetic no-hit case."}]}]
+        judgments = {"queries": queries}
+        before = json.dumps([documents, judgments])
+        report = sensitivity.analyze(documents, judgments)
+        reference = project.evaluate(documents, judgments)
+        self.assertEqual(len(report["trials"]), 4)
+        self.assertEqual(report["baseline"]["development_winner"], reference["development_winner"])
+        for split in ("development", "held_out"):
+            for algorithm in project.ALGORITHMS:
+                for metric in ("ndcg_at_10", "mrr"):
+                    self.assertAlmostEqual(report["baseline"]["aggregates"][split][algorithm][metric],
+                                           reference["aggregates"][split][algorithm][metric])
+        oracle = DenseOracle(documents)
+        for trial in report["trials"]:
+            expected = {split: {algorithm: {} for algorithm in project.ALGORITHMS}
+                        for split in ("development", "held_out")}
+            for query in queries:
+                labels = [label for label in query["labels"] if not (
+                    query["id"] == trial["query_id"] and str(label["id"]) == trial["removed_document_id"])]
+                for algorithm in project.ALGORITHMS:
+                    expected[query["split"]][algorithm] = oracle_metrics(oracle.rank(query["text"], algorithm), labels)
+            self.assertEqual(trial["aggregates"], expected)
+            winner = min(project.ALGORITHMS, key=lambda algorithm: (
+                -expected["development"][algorithm]["ndcg_at_10"],
+                -expected["development"][algorithm]["mrr"], algorithm))
+            self.assertEqual(trial["development_winner"], winner)
+            if trial["removed_grade"] == 0:
+                self.assertEqual(trial["aggregates"], report["baseline"]["aggregates"])
+            if trial["split"] == "held_out":
+                self.assertEqual(trial["development_winner"], report["baseline"]["development_winner"])
+                self.assertEqual(trial["remaining_positive_labels"], 0)
+                self.assertEqual(trial["aggregates"]["held_out"]["bm25"], {"ndcg_at_10": 0, "mrr": 0})
+        self.assertEqual(report["by_removed_split"]["held_out"]["zero_positive_trials"], 1)
+        self.assertEqual(sensitivity.analyze(list(reversed(documents)), judgments), report)
+        self.assertEqual(report["baseline"]["development_winner"], "overlap")
+        self.assertTrue(any(trial["winner_changed"] for trial in report["trials"]))
+        self.assertEqual(json.dumps([documents, judgments]), before)
+        order = [str(i) for i in range(11)]
+        self.assertEqual(sensitivity.score(order, {"10": 2}), {"ndcg_at_10": 0, "mrr": 1 / 11})
+        self.assertEqual(sensitivity.score([], {"absent": 2}), {"ndcg_at_10": 0, "mrr": 0})
+        self.assertEqual(sensitivity.score(order, {}), {"ndcg_at_10": 0, "mrr": 0})
+
+    def test_sensitivity_cli_preserves_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("project.py", "sensitivity.py", "example_catalog.json", "example_judgments.json"):
+                shutil.copyfile(BASE / name, root / name)
+            catalog, judgments = root / "example_catalog.json", root / "example_judgments.json"
+            manifest, sidecar, output = root / "hashes.json", root / "sidecar.txt", root / "report.json"
+            sidecar.write_bytes(b"verified sidecar")
+            manifest.write_text(json.dumps({p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                            for p in (catalog, sidecar)}), encoding="utf-8")
+            inputs = {p: p.read_bytes() for p in (catalog, judgments, manifest, sidecar)}
+            arguments = [sys.executable, "-I", "-B", str(root / "sensitivity.py"),
+                         "--catalog", str(catalog), "--judgments", str(judgments), "--hashes", str(manifest)]
+            for target in inputs:
+                process = run_cli(arguments + ["--output", str(target)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertNotIn("Traceback", process.stderr)
+                self.assertEqual({p: p.read_bytes() for p in inputs}, inputs)
+            output.write_bytes(b"previous report")
+            process = subprocess.run(arguments + ["--output", str(output)], cwd=root,
+                                     capture_output=True, text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            actual = json.loads(process.stdout)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), actual)
+            self.assertEqual(actual["documents"], 4)
+            self.assertEqual(actual["verified_inputs"], json.loads(manifest.read_text(encoding="utf-8")))
+            self.assertEqual(actual["baseline"], sensitivity.analyze(self.documents, self.judgments)["baseline"])
+            self.assertEqual({p: p.read_bytes() for p in inputs}, inputs)
 
     def test_unicode_tokens(self):
         self.assertEqual(project.tokenize("ＣＬＩ Straße foo_bar C++ 中文检索 １２"),
@@ -217,7 +339,7 @@ class RetrievalChecks(unittest.TestCase):
             for ordering in (pair, list(reversed(pair))):
                 catalog.write_text(json.dumps(ordering), encoding="utf-8")
                 for query in ("alpha beta gamma", "gamma beta alpha"):
-                    process = subprocess.run(
+                    process = run_cli(
                         [sys.executable, "-I", "-B", str(root / "project.py"), "search", query,
                          "--catalog", str(catalog), "--algorithm", "tfidf"], cwd=root,
                         capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -225,6 +347,68 @@ class RetrievalChecks(unittest.TestCase):
                     hits = json.loads(process.stdout)
                     self.assertEqual([hit["id"] for hit in hits], ["a", "f"])
                     self.assertEqual(hits[0]["score"], hits[1]["score"])
+
+    def test_bm25_symmetric_frequency_ties(self):
+        terms = ("alpha", "beta", "gamma")
+        documents = [{"id": chr(97 + number), "description": " ".join(
+            term for term, count in zip(terms, counts) for _ in range(count))}
+            for number, counts in enumerate(itertools.permutations((1, 3, 4)))]
+        expected_ids = [document["id"] for document in documents]
+        expected_score = math.fsum(math.log1p(0.5 / 6.5) * count * 2.2 / (count + 1.2)
+                                   for count in (1, 3, 4))
+        for ordering in (documents, list(reversed(documents)),
+                         [dict(d, description=" ".join(reversed(d["description"].split())))
+                          for d in documents]):
+            index = project.Index(ordering)
+            for query in ("alpha beta gamma", "gamma beta alpha", "beta alpha gamma alpha"):
+                hits = project.rank(query, index)
+                self.assertEqual([hit["id"] for hit in hits], expected_ids)
+                self.assertEqual(len({hit["score"] for hit in hits}), 1)
+                self.assertAlmostEqual(hits[0]["score"], expected_score, places=15)
+                self.assertEqual(project.rank(query, index, 1), hits[:1])
+        unequal = [{"id": "a", "description": "alpha beta beta"},
+                   {"id": "b", "description": "alpha beta"}]
+        hits = project.rank("alpha beta", unequal)
+        self.assertNotEqual(hits[0]["score"], hits[1]["score"])
+        labels = [{"id": d["id"], "grade": 2 if d["id"] == "a" else 0,
+                   "quote": d["description"], "reason": "Synthetic BM25 tie regression."}
+                  for d in documents]
+        judgments = {"queries": [{"id": split, "split": split, "text": "alpha beta gamma", "labels": labels}
+                                 for split in ("development", "held_out")]}
+        report = project.evaluate(documents, judgments)
+        for row in report["per_query"]:
+            if row["algorithm"] == "bm25":
+                self.assertEqual([hit["id"] for hit in row["top10"]], expected_ids)
+                self.assertEqual(row["ndcg_at_10"], 1)
+                self.assertEqual(row["mrr"], 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(BASE / "project.py", root / "project.py")
+            catalog, judgment_file = root / "catalog.json", root / "judgments.json"
+            # Exact external feedback: (1,3,4) against (4,3,1).
+            pair = [documents[0], documents[-1]]
+            judgment_file.write_text(json.dumps(judgments), encoding="utf-8")
+            for ordering in (pair, list(reversed(pair))):
+                catalog.write_text(json.dumps(ordering), encoding="utf-8")
+                for query in ("alpha beta gamma", "gamma beta alpha"):
+                    process = run_cli(
+                        [sys.executable, "-I", "-B", str(root / "project.py"), "search", query,
+                         "--catalog", str(catalog)], cwd=root, capture_output=True,
+                        text=True, encoding="utf-8", timeout=10)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    hits = json.loads(process.stdout)
+                    self.assertEqual([hit["id"] for hit in hits], ["a", "f"])
+                    self.assertEqual(hits[0]["score"], hits[1]["score"])
+            catalog.write_text(json.dumps(documents), encoding="utf-8")
+            process = run_cli(
+                [sys.executable, "-I", "-B", str(root / "project.py"), "evaluate", "--catalog", str(catalog),
+                 "--judgments", str(judgment_file)], cwd=root, capture_output=True,
+                text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            for row in json.loads(process.stdout)["per_query"]:
+                if row["algorithm"] == "bm25":
+                    self.assertEqual([hit["id"] for hit in row["top10"]], expected_ids)
+                    self.assertEqual((row["ndcg_at_10"], row["mrr"]), (1, 1))
 
     def test_metrics_known_values_and_full_mrr(self):
         grades = {"a": 2, "b": 1}
@@ -431,7 +615,7 @@ class RetrievalChecks(unittest.TestCase):
                 if manifest is not None:
                     hashes.write_text(json.dumps(manifest), encoding="utf-8")
                     args += ["--hashes", str(hashes)]
-                process = subprocess.run([sys.executable, "-I", "-B", str(script), *args],
+                process = run_cli([sys.executable, "-I", "-B", str(script), *args],
                                          cwd=root, capture_output=True, text=True,
                                          encoding="utf-8", timeout=10)
                 self.assertEqual(process.returncode, 2, process.stderr)
@@ -476,6 +660,54 @@ class RetrievalChecks(unittest.TestCase):
                         for path, content in originals.items():
                             self.assertEqual(path.read_bytes(), content)
 
+    def test_json_unicode_output_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "project.py"
+            shutil.copyfile(BASE / "project.py", script)
+            catalog, judgments, output = (root / name for name in
+                                         ("catalog.json", "judgments.json", "report.json"))
+            # Include ignored fields and object keys: search returns the original
+            # document, not just the validated/indexed retrieval fields.
+            for value in ("\ud800", "\udfff", "中文 \U0001f680"):
+                documents = [{"id": "a", "description": "alpha " + value,
+                              "metadata": {value: [value]}}]
+                labels = {"status": value, "queries": [
+                    {"id": split + value, "split": split, "text": "alpha", "labels": [
+                        {"id": "a", "grade": 2, "quote": "alpha", "reason": "Synthetic Unicode fixture."}]}
+                    for split in ("development", "held_out")]}
+                catalog.write_text(json.dumps(documents), encoding="utf-8")
+                judgments.write_text(json.dumps(labels), encoding="utf-8")
+                for mode in ("search", "evaluate", "evaluate-output"):
+                    with self.subTest(value=ascii(value), mode=mode):
+                        output.write_bytes(b"existing report")
+                        originals = {p: p.read_bytes() for p in (catalog, judgments)}
+                        args = ["search", "alpha"] if mode == "search" else [
+                            "evaluate", "--judgments", str(judgments)]
+                        args += ["--catalog", str(catalog)]
+                        if mode == "evaluate-output":
+                            args += ["--output", str(output)]
+                        process = run_cli(
+                            [sys.executable, "-I", "-B", str(script), *args], cwd=root,
+                            capture_output=True, timeout=10)
+                        self.assertEqual(process.returncode, 0, process.stderr)
+                        self.assertEqual(process.stderr, b"")
+                        result = json.loads(process.stdout.decode("ascii"))
+                        if mode == "search":
+                            self.assertEqual(result[0]["document"], documents[0])
+                        else:
+                            self.assertEqual(result["judgment_status"], value)
+                            self.assertEqual({row["query_id"] for row in result["per_query"]},
+                                             {query["id"] for query in labels["queries"]})
+                            self.assertTrue(all(row["ndcg_at_10"] == 1 and row["mrr"] == 1
+                                                for row in result["per_query"]))
+                        if mode == "evaluate-output":
+                            self.assertEqual(json.loads(output.read_text(encoding="ascii")), result)
+                        else:
+                            self.assertEqual(output.read_bytes(), b"existing report")
+                        for path, content in originals.items():
+                            self.assertEqual(path.read_bytes(), content)
+
     def test_evaluate_output_cannot_overwrite_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -494,7 +726,7 @@ class RetrievalChecks(unittest.TestCase):
             (root / "nested").mkdir()
             for output in (catalog, judgments, hashes, sidecar, alias,
                            root / "nested" / ".." / "catalog.json"):
-                process = subprocess.run(
+                process = run_cli(
                     [sys.executable, "-I", "-B", str(script), "evaluate", "--catalog", str(catalog),
                      "--judgments", str(judgments), "--hashes", str(hashes), "--output", str(output)],
                     cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -506,7 +738,7 @@ class RetrievalChecks(unittest.TestCase):
             # A distinct output remains usable, including existing output files.
             output = root / "result.json"
             output.write_text("old report", encoding="utf-8")
-            process = subprocess.run(
+            process = run_cli(
                 [sys.executable, "-I", "-B", str(script), "evaluate", "--catalog", str(catalog),
                  "--judgments", str(judgments), "--hashes", str(hashes), "--output", str(output)],
                 cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=10)
@@ -557,7 +789,7 @@ class RetrievalChecks(unittest.TestCase):
             ]}), encoding="utf-8")
 
             def run(*arguments):
-                process = subprocess.run(
+                process = run_cli(
                     [sys.executable, "-I", str(root / "project.py"), *arguments],
                     cwd=root, text=True, encoding="utf-8", capture_output=True, timeout=10)
                 self.assertEqual(process.returncode, 0, process.stderr)
