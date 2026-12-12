@@ -4,11 +4,13 @@ import importlib.util
 import json
 import math
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unicodedata
 
 if __package__:
     from . import project
@@ -18,6 +20,95 @@ else:
     spec.loader.exec_module(project)
 
 BASE = Path(__file__).resolve().parent
+
+
+class DenseOracle:
+    """Test-only full-scan formulas; no production tokenizer, text builder or index."""
+    @staticmethod
+    def tokens(text):
+        result, word = [], []
+        for character in unicodedata.normalize("NFKC", text).casefold():
+            if character.isalnum():
+                word.append(character)
+            elif word:
+                result.append("".join(word))
+                word = []
+        if word:
+            result.append("".join(word))
+        return result
+
+    def __init__(self, documents):
+        self.rows = []
+        self.frequency = {}
+        for document in documents:
+            fields = [document.get("full_name", "").split("/")[-1],
+                      document.get("description") or "",
+                      *(document.get("topics") or []), document.get("language") or ""]
+            words = self.tokens(" ".join(fields))
+            self.rows.append((str(document["id"]), words))
+            for word in set(words):
+                self.frequency[word] = self.frequency.get(word, 0) + 1
+        self.size = len(self.rows)
+        self.mean_length = sum(len(words) for _, words in self.rows) / self.size if self.size else 0
+        self.weights = {word: 1 + math.log((self.size + 1) / (count + 1))
+                        for word, count in self.frequency.items()}
+        self.norms = {identity: math.sqrt(math.fsum(
+            ((1 + math.log(words.count(word))) * self.weights[word]) ** 2
+            for word in sorted(set(words)))) for identity, words in self.rows}
+
+    def rank(self, query, algorithm):
+        terms = sorted(set(self.tokens(query)))
+        query_norm = math.sqrt(math.fsum(self.weights[t] ** 2
+                                         for t in terms if t in self.weights))
+        hits = []
+        for identity, words in self.rows:
+            contributions = []
+            for term in terms:
+                count = words.count(term)
+                if not count:
+                    continue
+                if algorithm == "overlap":
+                    value = 1 / len(terms)
+                elif algorithm == "tfidf":
+                    value = ((1 + math.log(count)) * self.weights[term] ** 2
+                             / (self.norms[identity] * query_norm))
+                else:
+                    frequency = self.frequency[term]
+                    inverse = math.log(1 + (self.size - frequency + 0.5) / (frequency + 0.5))
+                    value = inverse * (count * (1.2 + 1)) / (
+                        count + 1.2 * (1 - 0.75 + 0.75 * len(words) / self.mean_length))
+                contributions.append(value)
+            score = math.fsum(contributions)
+            if score > 0:
+                hits.append((identity, score))
+        return sorted(hits, key=lambda hit: (-hit[1], hit[0]))
+
+
+def oracle_metrics(hits, labels):
+    """Independent discounted-gain loop and uncensored first-positive position."""
+    grades = {str(label["id"]): label["grade"] for label in labels}
+    dcg, ideal, reciprocal = 0.0, 0.0, 0.0
+    for position, grade in enumerate(sorted(grades.values(), reverse=True)[:10], 1):
+        ideal += (pow(2, grade) - 1) / math.log2(position + 1)
+    for position, (identity, _) in enumerate(hits, 1):
+        grade = grades.get(identity, 0)
+        if position <= 10:
+            dcg += (pow(2, grade) - 1) / math.log2(position + 1)
+        if grade > 0 and reciprocal == 0:
+            reciprocal = 1 / position
+    return {"ndcg_at_10": dcg / ideal if ideal else 0.0, "mrr": reciprocal}
+
+
+def assert_oracle_ranking(test, actual, expected):
+    """Allow roundoff near mathematical ties, not a different score or cutoff."""
+    test.assertEqual(len(actual), len(expected))
+    expected_scores = dict(expected)
+    test.assertEqual({hit["id"] for hit in actual}, set(expected_scores))
+    for hit, (_, score_at_position) in zip(actual, expected):
+        test.assertTrue(math.isclose(hit["score"], expected_scores[hit["id"]],
+                                     rel_tol=1e-12, abs_tol=1e-14))
+        test.assertTrue(math.isclose(hit["score"], score_at_position,
+                                     rel_tol=1e-12, abs_tol=1e-14))
 
 
 class RetrievalChecks(unittest.TestCase):
@@ -92,6 +183,71 @@ class RetrievalChecks(unittest.TestCase):
         deep = project.metrics(["x"] * 10 + ["a"], grades)
         self.assertEqual(deep["ndcg_at_10"], 0)
         self.assertEqual(deep["mrr"], 1 / 11)
+
+    def test_seeded_dense_ranking_oracle(self):
+        generator = random.Random(20261213)
+        vocabulary = ["alpha", "beta", "gamma", "delta", "SQLite", "ＣＬＩ", "Straße", "中文"]
+        for case in range(6):
+            documents = []
+            for number in range(16):
+                words = [generator.choice(vocabulary) for _ in range(generator.randrange(18))]
+                documents.append({"id": str(number), "full_name": "ignored/" + str(number),
+                                  "description": "_ ".join(words) if number else None,
+                                  "topics": [generator.choice(vocabulary)] if number % 3 else [],
+                                  "language": "Python" if number % 4 else None,
+                                  "stars": generator.randrange(100000), "categories": ["forbidden"]})
+            queries = ["", "___ !", "missingtoken", "alpha alpha missingtoken", "ＣＬＩ Straße",
+                       "中文 SQLite", "beta delta gamma", "forbidden"]
+            oracle = DenseOracle(documents)
+            for ordering in (documents, list(reversed(documents))):
+                index = project.Index(ordering)
+                for query in queries:
+                    self.assertEqual(project.tokenize(query), oracle.tokens(query))
+                    for algorithm in project.ALGORITHMS:
+                        with self.subTest(case=case, query=query, algorithm=algorithm):
+                            expected = oracle.rank(query, algorithm)
+                            full = index.rank(query, index.size, algorithm)
+                            assert_oracle_ranking(self, full, expected)
+                            for limit in (0, 1, 10, 50):
+                                # Exact ID ties are checked separately; use the verified full
+                                # ranking here so floating near-ties cannot mask a cutoff bug.
+                                self.assertEqual(index.rank(query, limit, algorithm), full[:limit])
+
+    def test_dense_evaluation_oracle(self):
+        documents = [{"id": f"{number:02}", "description":
+                      "alpha " * (number % 4 + 1) + "beta " * (number % 3)
+                      + "gamma " * (number % 5) + "delta " * (number % 2)
+                      + "filler " * number} for number in range(16)]
+        queries = []
+        for identity, split, text in (("dev", "development", "alpha beta"),
+                                       ("held", "held_out", "gamma delta missingtoken")):
+            labels = [{"id": document["id"], "grade": number % 3,
+                       "quote": document["description"], "reason": "Synthetic arithmetic fixture."}
+                      for number, document in enumerate(documents)]
+            queries.append({"id": identity, "split": split, "text": text, "labels": labels})
+        report = project.evaluate(documents, {"status": "synthetic", "queries": queries})
+        oracle = DenseOracle(documents)
+        expected_rows = {}
+        for query in queries:
+            for algorithm in project.ALGORITHMS:
+                hits = oracle.rank(query["text"], algorithm)
+                expected_rows[(query["id"], algorithm)] = oracle_metrics(hits, query["labels"])
+        for row in report["per_query"]:
+            expected = expected_rows[(row["query_id"], row["algorithm"])]
+            for metric, value in expected.items():
+                self.assertAlmostEqual(row[metric], value, places=12)
+                self.assertAlmostEqual(report["aggregates"][row["split"]][row["algorithm"]][metric],
+                                       value, places=12)
+        winner = min(project.ALGORITHMS, key=lambda algorithm: (
+            -expected_rows[("dev", algorithm)]["ndcg_at_10"],
+            -expected_rows[("dev", algorithm)]["mrr"], algorithm))
+        self.assertEqual(report["development_winner"], winner)
+        expected_losses = {(query["id"], algorithm) for query in queries
+                           for algorithm in project.ALGORITHMS
+                           if expected_rows[(query["id"], algorithm)]["ndcg_at_10"]
+                           > expected_rows[(query["id"], winner)]["ndcg_at_10"] + 1e-12}
+        self.assertEqual({(loss["query_id"], loss["better_algorithm"])
+                          for loss in report["winner_losses"]}, expected_losses)
 
     def test_evaluation_and_bad_evidence(self):
         result = project.evaluate(self.documents, self.judgments)
