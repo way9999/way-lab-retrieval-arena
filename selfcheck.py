@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 import unicodedata
+from unittest.mock import patch
 
 if __package__:
     from . import project
@@ -1025,6 +1026,90 @@ class RetrievalChecks(unittest.TestCase):
                             self.assertEqual(output.read_bytes(), b"existing report")
                         for path, content in originals.items():
                             self.assertEqual(path.read_bytes(), content)
+
+    def test_report_io_failures_preserve_previous_output(self):
+        # Inject failures at actual write/close/replace boundaries of both CLIs.
+        # run_cli executes an isolated copy's __main__, not a mocked evaluator.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("project.py", "sensitivity.py", "example_catalog.json", "example_judgments.json"):
+                shutil.copyfile(BASE / name, root / name)
+            originals = {p: p.read_bytes() for p in root.iterdir()}
+            real_open, real_replace = io.open, Path.replace
+            output = root / "nested" / "report.json"
+            output.parent.mkdir()
+
+            class FailingStream:
+                def __init__(self, stream, stage):
+                    self.stream, self.stage = stream, stage
+
+                def __getattr__(self, name):
+                    return getattr(self.stream, name)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    result = self.stream.__exit__(*args)
+                    if self.stage == "close":
+                        raise OSError("synthetic close failure")
+                    return result
+
+                def write(self, text):
+                    if self.stage == "write":
+                        self.stream.write(text[:17])
+                        self.stream.flush()
+                        raise OSError("synthetic write failure")
+                    return self.stream.write(text)
+
+                def close(self):
+                    was_closed = self.stream.closed
+                    self.stream.close()
+                    if self.stage == "close" and not was_closed:
+                        raise OSError("synthetic close failure")
+
+            for script in ("project.py", "sensitivity.py"):
+                command = [sys.executable, "-I", "-B", str(root / script)]
+                if script == "project.py":
+                    command += ["evaluate"]
+                command += ["--catalog", str(root / "example_catalog.json"), "--judgments",
+                            str(root / "example_judgments.json"), "--output", str(output)]
+                for existing in (False, True):
+                    for stage in ("write", "close", "replace", "success"):
+                        with self.subTest(script=script, existing=existing, stage=stage):
+                            output.unlink(missing_ok=True)
+                            old = b"previous complete report\n"
+                            if existing:
+                                output.write_bytes(old)
+
+                            def open_stream(file, mode="r", *args, **kwargs):
+                                stream = real_open(file, mode, *args, **kwargs)
+                                if "w" in mode and stage in ("write", "close"):
+                                    return FailingStream(stream, stage)
+                                return stream
+
+                            def replace(source, destination):
+                                if stage == "replace":
+                                    raise OSError("synthetic replace failure")
+                                return real_replace(source, destination)
+
+                            with patch("io.open", open_stream), patch.object(Path, "replace", replace):
+                                process = run_cli(command, cwd=root, capture_output=True, text=True)
+                            if stage == "success":
+                                self.assertEqual(process.returncode, 0, process.stderr)
+                                self.assertEqual(json.loads(output.read_text(encoding="utf-8")),
+                                                 json.loads(process.stdout))
+                                self.assertEqual(json.loads(process.stdout)["documents"], 4)
+                            else:
+                                self.assertEqual(process.returncode, 2, process.stderr)
+                                self.assertEqual(process.stdout, "")
+                                self.assertIn("synthetic " + stage + " failure", process.stderr)
+                                self.assertNotIn("Traceback", process.stderr)
+                                self.assertEqual(output.exists(), existing)
+                                if existing:
+                                    self.assertEqual(output.read_bytes(), old)
+                            self.assertEqual(list(output.parent.iterdir()), [output] if output.exists() else [])
+                            self.assertEqual({p: p.read_bytes() for p in originals}, originals)
 
     def test_evaluate_output_cannot_overwrite_inputs(self):
         with tempfile.TemporaryDirectory() as directory:

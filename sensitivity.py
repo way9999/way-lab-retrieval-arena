@@ -148,8 +148,7 @@ def main():
         report["verified_inputs"] = verified
         text = json.dumps(report, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
         if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(text, encoding="utf-8")
+            project.write_report(args.output, text)
         print(text, end="")
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(2, f"error: {error}\n")

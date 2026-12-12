@@ -13,6 +13,7 @@ import platform
 import re
 import statistics
 import time
+import tempfile
 import unicodedata
 
 ALGORITHMS = ("overlap", "tfidf", "bm25")
@@ -354,6 +355,22 @@ def protect_inputs(output, inputs):
             raise ValueError("output must not overwrite an input file")
 
 
+def write_report(output, text):
+    """Replace a complete report only after writing and closing a sibling file."""
+    target = output.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=".arena-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def main(argv=None):
     base = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -390,8 +407,7 @@ def main(argv=None):
         # or UTF-8 encoding failures after an existing report has been opened.
         text = json.dumps(result, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
         if args.command == "evaluate" and args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(text, encoding="utf-8")
+            write_report(args.output, text)
         print(text, end="")
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(2, f"error: {error}\n")
