@@ -221,6 +221,20 @@ def evaluate(documents, judgments):
                            "better_algorithm": row["algorithm"], "winner_ndcg": winning_row["ndcg_at_10"],
                            "better_ndcg": row["ndcg_at_10"], "winner_top10": winning_row["top10"],
                            "better_top10": row["top10"]})
+    pools = []
+    for query in queries:
+        candidates = {hit["id"] for row in rows if row["query_id"] == query["id"]
+                      for hit in row["top10"]}
+        judged = {str(label["id"]) for label in query["labels"]}
+        missing = sorted(candidates - judged)
+        count = len(candidates)
+        pools.append({"query_id": query["id"], "split": query["split"],
+                      "candidates": count, "judged": count - len(missing),
+                      "unjudged": len(missing),
+                      "judged_fraction": (count - len(missing)) / count if count else 0.0,
+                      "unjudged_ids": missing})
+    pool_size = sum(pool["candidates"] for pool in pools)
+    pool_judged = sum(pool["judged"] for pool in pools)
     development = [q for q in queries if q["split"] == "development"]
     held = [q for q in queries if q["split"] == "held_out"]
     dev_tokens = {t for q in development for t in tokenize(q["text"])}
@@ -236,6 +250,10 @@ def evaluate(documents, judgments):
             "latency_scope": "7 warm top-10 calls per algorithm/query; excludes IO and index; "
                              "p95 is per-query nearest-rank over 7 samples, not an SLA",
             "aggregates": aggregates, "development_winner": winner, "winner_losses": losses,
+            "judgment_pool": {"depth_per_algorithm": 10, "query_document_pairs": pool_size,
+                              "judged": pool_judged, "unjudged": pool_size - pool_judged,
+                              "judged_fraction": pool_judged / pool_size if pool_size else 0.0,
+                              "queries": pools},
             "overlap": {"exact_queries": sorted({q["text"] for q in development} & {q["text"] for q in held}),
                         "shared_tokens": sorted(dev_tokens & held_tokens),
                         "token_jaccard": len(dev_tokens & held_tokens) / len(dev_tokens | held_tokens),

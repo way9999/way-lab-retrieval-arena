@@ -302,6 +302,44 @@ class RetrievalChecks(unittest.TestCase):
                            > expected_rows[(query["id"], winner)]["ndcg_at_10"] + 1e-12}
         self.assertEqual({(loss["query_id"], loss["better_algorithm"])
                           for loss in report["winner_losses"]}, expected_losses)
+        pools = report["judgment_pool"]
+        expected_size = 0
+        for query, pool in zip(queries, pools["queries"]):
+            candidates = {identity for algorithm in project.ALGORITHMS
+                          for identity, _ in oracle.rank(query["text"], algorithm)[:10]}
+            expected_size += len(candidates)
+            self.assertEqual(pool["candidates"], len(candidates))
+            self.assertEqual(pool["judged"], len(candidates))
+            self.assertEqual(pool["unjudged_ids"], [])
+        self.assertEqual(pools["query_document_pairs"], expected_size)
+        self.assertEqual(pools["judged"], expected_size)
+
+    def test_incomplete_pool_union_and_empty_candidates(self):
+        documents = [{"id": identity, "description": "alpha"}
+                     for identity in ("a", "b", "c")]
+        labels = [{"id": "a", "grade": 2, "quote": "alpha", "reason": "Synthetic positive."},
+                  {"id": "b", "grade": 0, "quote": "alpha", "reason": "Synthetic negative."}]
+        judgments = {"queries": [
+            {"id": "dev", "split": "development", "text": "alpha", "labels": labels},
+            {"id": "held", "split": "held_out", "text": "absent", "labels": labels}]}
+        for ordering in (documents, list(reversed(documents))):
+            report = project.evaluate(ordering, judgments)
+            pool = report["judgment_pool"]
+            # Identical three-algorithm pools count once; grade 0 is still judged.
+            self.assertEqual(pool["query_document_pairs"], 3)
+            self.assertEqual(pool["judged"], 2)
+            self.assertEqual(pool["unjudged"], 1)
+            self.assertEqual(pool["judged_fraction"], 2 / 3)
+            self.assertEqual(pool["queries"], [
+                {"query_id": "dev", "split": "development", "candidates": 3,
+                 "judged": 2, "unjudged": 1, "judged_fraction": 2 / 3, "unjudged_ids": ["c"]},
+                {"query_id": "held", "split": "held_out", "candidates": 0,
+                 "judged": 0, "unjudged": 0, "judged_fraction": 0.0, "unjudged_ids": []}])
+        for query in judgments["queries"]:
+            query["text"] = "absent"
+        pool = project.evaluate(documents, judgments)["judgment_pool"]
+        self.assertEqual(pool["query_document_pairs"], 0)
+        self.assertEqual(pool["judged_fraction"], 0.0)
 
     def test_evaluation_and_bad_evidence(self):
         result = project.evaluate(self.documents, self.judgments)
