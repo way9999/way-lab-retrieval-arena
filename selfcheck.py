@@ -210,6 +210,56 @@ class RetrievalChecks(unittest.TestCase):
         self.assertEqual(sensitivity.score([], {"absent": 2}), {"ndcg_at_10": 0, "mrr": 0})
         self.assertEqual(sensitivity.score(order, {}), {"ndcg_at_10": 0, "mrr": 0})
 
+    def test_whole_query_omissions_and_empty_splits(self):
+        documents = [{"id": "a", "description": "alpha beta " + "filler " * 10},
+                     {"id": "b", "description": "alpha beta"},
+                     {"id": "c", "description": "gamma"}]
+        queries = [{"id": identity, "split": split, "text": text, "labels": [
+            {"id": relevant, "grade": 2, "quote": documents[number]["description"],
+             "reason": "Synthetic query influence boundary, not relevance evidence."}]}
+            for identity, split, text, relevant, number in (
+                ("dev-long", "development", "alpha beta", "a", 0),
+                ("dev-short", "development", "alpha beta", "b", 1),
+                ("held-hit", "held_out", "gamma", "c", 2),
+                ("held-miss", "held_out", "missing", "c", 2))]
+        oracle = DenseOracle(documents)
+        for selected in (queries, [queries[0], queries[2]]):
+            judgments = {"queries": selected}
+            before = json.dumps([documents, judgments])
+            report = sensitivity.analyze(documents, judgments)
+            section = report["query_omissions"]
+            for trial in section["trials"]:
+                expected = {}
+                for split in ("development", "held_out"):
+                    group = [query for query in selected
+                             if query["split"] == split and query["id"] != trial["query_id"]]
+                    expected[split] = {algorithm: {metric: sum(
+                        oracle_metrics(oracle.rank(query["text"], algorithm), query["labels"])[metric]
+                        for query in group) / len(group) for metric in ("ndcg_at_10", "mrr")}
+                        for algorithm in project.ALGORITHMS} if group else None
+                    self.assertEqual(trial["remaining_queries"][split], len(group))
+                self.assertEqual(trial["aggregates"], expected)
+                winner = min(project.ALGORITHMS, key=lambda algorithm: (
+                    -expected["development"][algorithm]["ndcg_at_10"],
+                    -expected["development"][algorithm]["mrr"], algorithm)) if expected["development"] else None
+                self.assertEqual(trial["development_winner"], winner)
+                self.assertEqual(trial["winner_changed"], winner != report["baseline"]["development_winner"]
+                                 if winner is not None else None)
+                if trial["split"] == "held_out":
+                    self.assertEqual(winner, report["baseline"]["development_winner"])
+            if len(selected) == 4:
+                self.assertEqual(section["trials"][0]["development_winner"], "bm25")
+                self.assertEqual(section["trials"][1]["development_winner"], "overlap")
+                self.assertEqual(section["by_removed_split"]["development"]["winner_changes"], 1)
+                self.assertEqual(section["by_removed_split"]["development"]["unselectable_trials"], 0)
+            else:
+                self.assertEqual(section["by_removed_split"]["development"]["unselectable_trials"], 1)
+                self.assertEqual(section["by_removed_split"]["development"]["winner_counts"],
+                                 {algorithm: 0 for algorithm in project.ALGORITHMS})
+                self.assertIsNone(section["trials"][1]["aggregates"]["held_out"])
+            self.assertEqual(sensitivity.analyze(list(reversed(documents)), judgments), report)
+            self.assertEqual(json.dumps([documents, judgments]), before)
+
     def test_sensitivity_cli_preserves_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -237,6 +287,8 @@ class RetrievalChecks(unittest.TestCase):
             self.assertEqual(actual["documents"], 4)
             self.assertEqual(actual["verified_inputs"], json.loads(manifest.read_text(encoding="utf-8")))
             self.assertEqual(actual["baseline"], sensitivity.analyze(self.documents, self.judgments)["baseline"])
+            self.assertEqual(actual["query_omissions"],
+                             sensitivity.analyze(self.documents, self.judgments)["query_omissions"])
             self.assertEqual({p: p.read_bytes() for p in inputs}, inputs)
 
     def test_unicode_tokens(self):
