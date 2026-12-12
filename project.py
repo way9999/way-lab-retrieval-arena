@@ -261,6 +261,17 @@ def evaluate(documents, judgments):
     held_tokens = {t for q in held for t in tokenize(q["text"])}
     dev_docs = {str(l["id"]) for q in development for l in q["labels"]}
     held_docs = {str(l["id"]) for q in held for l in q["labels"]}
+    equivalent = {}
+    for diagnostic in diagnostics:
+        signature = tuple(diagnostic["terms"])
+        group = equivalent.setdefault(signature, {"development": [], "held_out": []})
+        group[diagnostic["split"]].append(diagnostic["query_id"])
+    equivalent_groups = [
+        {"terms": list(signature),
+         "development_query_ids": sorted(group["development"], key=identifier),
+         "held_out_query_ids": sorted(group["held_out"], key=identifier)}
+        for signature, group in sorted(equivalent.items())
+        if group["development"] and group["held_out"]]
     return {"schema_version": 1, "documents": index.size,
             "judgment_status": judgments.get("status", "unspecified; not certified human gold"),
             "scope": "Incomplete judged pool; unjudged treated as zero, not proven irrelevant. "
@@ -276,6 +287,7 @@ def evaluate(documents, judgments):
                               "judged_fraction": pool_judged / pool_size if pool_size else 0.0,
                               "queries": pools},
             "overlap": {"exact_queries": sorted({q["text"] for q in development} & {q["text"] for q in held}),
+                        "equivalent_query_groups": equivalent_groups,
                         "shared_tokens": sorted(dev_tokens & held_tokens),
                         "token_jaccard": len(dev_tokens & held_tokens) / len(dev_tokens | held_tokens),
                         "shared_judged_document_ids": sorted(dev_docs & held_docs)},

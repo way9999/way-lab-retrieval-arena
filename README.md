@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. Evaluation now separates positive judgments with no shared query terms from retrieved positives below rank ten, and reports query OOV terms. Ranking, labels and parameters are unchanged. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. Evaluation now reports cross-split queries with identical normalized unique term sets, in addition to exact raw-text duplicates and candidate-support diagnostics. Ranking, labels and parameters are unchanged. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -71,6 +71,14 @@ Reports additionally include `judgment_pool`: each query's deduplicated union of
 With the current lexical algorithms, unretrieved positives share no indexed query term; positives outside the top ten do share terms but occur at rank eleven or later. These distinguish lexical-support gaps from ranking/cutoff losses. The fractions describe only existing provisional positive judgments, **not recall over unknown relevant documents**. OOV means vocabulary absence, not absence of the intended capability. No labels, scores, quality formulas or development-only winner selection change.
 
 A test-only full-scan token/support oracle checks synthetic and private real-corpus reports. Synthetic boundaries cover rank eleven, no shared terms, all/partial OOV, NFKC and repeated query terms, grade zero, ignored owner metadata, reversed input, input preservation and isolated CLI stdout/report equality. These checks establish mechanics, not relevance or demand. Real per-document diagnostics remain private; use your own catalog and judgments with the evaluation command above.
+
+### Cross-split equivalent queries
+
+`overlap.equivalent_query_groups` identifies identical **complete normalized unique query-term sets** spanning development and held-out splits. Each group contains sorted `terms`, `development_query_ids` and `held_out_query_ids`. Groups sort lexicographically by terms; IDs sort by their string value but retain their original JSON type. Existing `exact_queries` still compares raw query text exactly. NFKC, casefolding, punctuation separation, repeated terms and term order can therefore expose equivalent queries that raw-text comparison misses.
+
+The three current scorers ignore query frequency and order, so same-group queries have identical candidates, scores and rankings. OOV terms remain in the signature: `alpha` and `alpha absent` do not merge, nor do different all-OOV sets. Within-split-only duplicates are excluded. This is not semantic duplicate detection, proof of split independence, a new relevance label or a reason to tune on held-out results. No queries are removed and winner selection is unchanged.
+
+An independent character-tokenizer/pairwise oracle checks synthetic and private real reports. Synthetic boundaries include exact duplicates, NFKC/case/decomposed accents, reordered/repeated terms, many-to-many groups, mixed integer/string IDs, partial/all OOV, same-split duplicates, reversed inputs, input preservation and isolated CLI stdout/report equality. The standalone default selfcheck retains all ranking, evaluation and sensitivity consumer regressions. These checks validate diagnostics, not relevance or demand; independent human adjudication remains outstanding.
 
 Latency: seven warm top-10 calls per query/algorithm after one warm-up, per-query median and nearest-rank p95; excludes I/O, indexing and full-ranking MRR. Split latency is the mean of query medians. Index build is timed separately. Seven samples are not an SLA; no timing assertions in selfcheck.
 

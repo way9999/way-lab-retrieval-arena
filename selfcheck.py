@@ -176,6 +176,27 @@ def assert_retrieval_diagnostics(test, report, documents, judgments):
                 "unretrieved_ids": sorted(positives - retrieved),
                 "outside_top10_ids": sorted(retrieved - top)})
     test.assertEqual(report["query_diagnostics"], diagnostics)
+    # Pairwise cross-split enumeration, independent of the production grouping.
+    expected = []
+    visited = set()
+    for development in judgments["queries"]:
+        if development["split"] != "development":
+            continue
+        signature = frozenset(oracle.tokens(development["text"]))
+        if signature in visited:
+            continue
+        visited.add(signature)
+        matching = [query for query in judgments["queries"]
+                    if frozenset(oracle.tokens(query["text"])) == signature]
+        held = [query["id"] for query in matching if query["split"] == "held_out"]
+        if held:
+            expected.append({"terms": sorted(signature),
+                             "development_query_ids": sorted(
+                                 [query["id"] for query in matching if query["split"] == "development"],
+                                 key=str),
+                             "held_out_query_ids": sorted(held, key=str)})
+    test.assertEqual(report["overlap"]["equivalent_query_groups"],
+                     sorted(expected, key=lambda group: group["terms"]))
 
 
 class RetrievalChecks(unittest.TestCase):
@@ -675,6 +696,65 @@ class RetrievalChecks(unittest.TestCase):
             self.assertEqual(process.returncode, 0, process.stderr)
             report = json.loads(process.stdout)
             self.assertEqual(report, json.loads((root / "report.json").read_text(encoding="utf-8")))
+            assert_retrieval_diagnostics(self, report, documents, judgments)
+        self.assertEqual(json.dumps([documents, judgments], sort_keys=True), before)
+
+    def test_cross_split_equivalent_query_groups(self):
+        documents = [{"id": 1, "description": "alpha beta café"},
+                     {"id": "01", "description": "beta unrelated"}]
+        labels = [{"id": 1, "grade": 2, "quote": "alpha", "reason": "Synthetic fixture."},
+                  {"id": "01", "grade": 0, "quote": "beta", "reason": "Synthetic fixture."}]
+        queries = [{"id": identity, "split": split, "text": text, "labels": labels}
+                   for identity, split, text in (
+                       (2, "development", "ＡＬＰＨＡ beta alpha"),
+                       ("10", "development", "beta ALPHA"),
+                       ("01", "held_out", "alpha_beta"),
+                       (3, "held_out", "beta alpha beta"),
+                       ("exact-dev", "development", "café"),
+                       ("exact-held", "held_out", "café"),
+                       ("unicode-held", "held_out", "CAFE\u0301"),
+                       ("extra-oov", "held_out", "alpha beta absent"),
+                       ("partial", "held_out", "alpha"),
+                       ("oov-dev", "development", "missing phantom"),
+                       ("oov-held", "held_out", "PHANTOM missing missing"),
+                       ("different-oov", "held_out", "missing other"),
+                       ("same-split-a", "development", "beta"),
+                       ("same-split-b", "development", "BETA"))]
+        judgments = {"queries": queries}
+        before = json.dumps([documents, judgments], sort_keys=True)
+        expected = [
+            {"terms": ["alpha", "beta"], "development_query_ids": ["10", 2],
+             "held_out_query_ids": ["01", 3]},
+            {"terms": ["café"], "development_query_ids": ["exact-dev"],
+             "held_out_query_ids": ["exact-held", "unicode-held"]},
+            {"terms": ["missing", "phantom"], "development_query_ids": ["oov-dev"],
+             "held_out_query_ids": ["oov-held"]}]
+        for ordering, query_order in ((documents, queries), (documents[::-1], queries[::-1])):
+            report = project.evaluate(ordering, {"queries": query_order})
+            assert_retrieval_diagnostics(self, report, documents, {"queries": query_order})
+            self.assertEqual(report["overlap"]["equivalent_query_groups"], expected)
+            self.assertEqual(report["overlap"]["exact_queries"], ["café"])
+        index = project.Index(documents)
+        for group in expected:
+            texts = [query["text"] for query in queries
+                     if query["id"] in group["development_query_ids"] + group["held_out_query_ids"]]
+            for algorithm in project.ALGORITHMS:
+                reference = index.rank(texts[0], index.size, algorithm)
+                for text in texts[1:]:
+                    self.assertEqual(index.rank(text, index.size, algorithm), reference)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(BASE / "project.py", root / "project.py")
+            for name, value in (("catalog.json", documents), ("judgments.json", judgments)):
+                (root / name).write_text(json.dumps(value), encoding="utf-8")
+            process = run_cli([sys.executable, "-I", str(root / "project.py"), "evaluate",
+                               "--catalog", "catalog.json", "--judgments", "judgments.json",
+                               "--output", "report.json"], cwd=root, text=True,
+                              encoding="utf-8", capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            report = json.loads(process.stdout)
+            self.assertEqual(report, json.loads((root / "report.json").read_text(encoding="utf-8")))
+            self.assertEqual(report["overlap"]["equivalent_query_groups"], expected)
             assert_retrieval_diagnostics(self, report, documents, judgments)
         self.assertEqual(json.dumps([documents, judgments], sort_keys=True), before)
 
