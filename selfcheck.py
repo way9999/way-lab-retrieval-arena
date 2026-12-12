@@ -153,6 +153,31 @@ def assert_oracle_ranking(test, actual, expected):
                                      rel_tol=1e-12, abs_tol=1e-14))
 
 
+def assert_retrieval_diagnostics(test, report, documents, judgments):
+    """Full-scan token/support oracle; no production postings or metrics."""
+    oracle = DenseOracle(documents)
+    vocabulary = {word for _, words in oracle.rows for word in words}
+    diagnostics = []
+    for query in judgments["queries"]:
+        terms = set(oracle.tokens(query["text"]))
+        candidates = {identity for identity, words in oracle.rows if terms.intersection(words)}
+        diagnostics.append({"query_id": query["id"], "split": query["split"],
+                            "terms": sorted(terms), "oov_terms": sorted(terms - vocabulary),
+                            "candidate_documents": len(candidates)})
+        positives = {str(label["id"]) for label in query["labels"] if label["grade"] > 0}
+        for row in (r for r in report["per_query"] if r["query_id"] == query["id"]):
+            order = [identity for identity, _ in oracle.rank(query["text"], row["algorithm"])]
+            retrieved = positives.intersection(order)
+            top = positives.intersection(order[:10])
+            test.assertEqual(row["positive_judgments"], {
+                "total": len(positives), "retrieved": len(retrieved), "retrieved_at_10": len(top),
+                "retrieved_fraction": len(retrieved) / len(positives),
+                "retrieved_at_10_fraction": len(top) / len(positives),
+                "unretrieved_ids": sorted(positives - retrieved),
+                "outside_top10_ids": sorted(retrieved - top)})
+    test.assertEqual(report["query_diagnostics"], diagnostics)
+
+
 class RetrievalChecks(unittest.TestCase):
     def setUp(self):
         self.documents = json.loads((BASE / "example_catalog.json").read_text(encoding="utf-8"))
@@ -548,6 +573,7 @@ class RetrievalChecks(unittest.TestCase):
                       for number, document in enumerate(documents)]
             queries.append({"id": identity, "split": split, "text": text, "labels": labels})
         report = project.evaluate(documents, {"status": "synthetic", "queries": queries})
+        assert_retrieval_diagnostics(self, report, documents, {"queries": queries})
         oracle = DenseOracle(documents)
         expected_rows = {}
         for query in queries:
@@ -608,6 +634,49 @@ class RetrievalChecks(unittest.TestCase):
         pool = project.evaluate(documents, judgments)["judgment_pool"]
         self.assertEqual(pool["query_document_pairs"], 0)
         self.assertEqual(pool["judged_fraction"], 0.0)
+
+    def test_positive_retrieval_diagnostics_and_oov(self):
+        documents = [{"id": f"a{i:02}", "description": "alpha"} for i in range(12)]
+        documents.append({"id": "z", "description": "semantic equivalent",
+                          "full_name": "notindexed/tool", "owner": "notindexed"})
+        labels = [{"id": identity, "grade": grade, "quote": quote, "reason": "Synthetic boundary."}
+                  for identity, grade, quote in (("a00", 2, "alpha"), ("a10", 1, "alpha"),
+                                                 ("a01", 0, "alpha"), ("z", 2, "semantic"))]
+        judgments = {"queries": [
+            {"id": identity, "split": split, "text": text, "labels": labels}
+            for identity, split, text in (("dev", "development", "ＡＬＰＨＡ alpha absent"),
+                                          ("held", "held_out", "semantic"),
+                                          ("oov", "held_out", "notindexed"))]}
+        before = json.dumps([documents, judgments], sort_keys=True)
+        for ordering in (documents, list(reversed(documents))):
+            report = project.evaluate(ordering, judgments)
+            assert_retrieval_diagnostics(self, report, documents, judgments)
+            self.assertEqual(report["query_diagnostics"][0], {
+                "query_id": "dev", "split": "development", "terms": ["absent", "alpha"],
+                "oov_terms": ["absent"], "candidate_documents": 12})
+            for row in report["per_query"]:
+                if row["query_id"] == "dev":
+                    self.assertEqual(row["positive_judgments"], {
+                        "total": 3, "retrieved": 2, "retrieved_at_10": 1,
+                        "retrieved_fraction": 2 / 3, "retrieved_at_10_fraction": 1 / 3,
+                        "unretrieved_ids": ["z"], "outside_top10_ids": ["a10"]})
+                if row["query_id"] == "oov":
+                    self.assertEqual(row["positive_judgments"]["retrieved"], 0)
+                    self.assertEqual(row["positive_judgments"]["unretrieved_ids"], ["a00", "a10", "z"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(BASE / "project.py", root / "project.py")
+            for name, value in (("catalog.json", documents), ("judgments.json", judgments)):
+                (root / name).write_text(json.dumps(value), encoding="utf-8")
+            process = run_cli([sys.executable, "-I", str(root / "project.py"), "evaluate",
+                               "--catalog", "catalog.json", "--judgments", "judgments.json",
+                               "--output", "report.json"], cwd=root, text=True,
+                              encoding="utf-8", capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            report = json.loads(process.stdout)
+            self.assertEqual(report, json.loads((root / "report.json").read_text(encoding="utf-8")))
+            assert_retrieval_diagnostics(self, report, documents, judgments)
+        self.assertEqual(json.dumps([documents, judgments], sort_keys=True), before)
 
     def test_evaluation_and_bad_evidence(self):
         result = project.evaluate(self.documents, self.judgments)
@@ -929,6 +998,7 @@ class RetrievalChecks(unittest.TestCase):
             self.assertEqual(process.returncode, 0, process.stderr)
             result = json.loads((root / "results.json").read_text(encoding="utf-8"))
             self.assertEqual(result["aggregates"]["held_out"]["bm25"]["mrr"], 1)
+            assert_retrieval_diagnostics(self, result, self.documents, self.judgments)
 
     def test_supplied_catalog_duplicate_descriptions_and_no_relevant_hits(self):
         with tempfile.TemporaryDirectory() as directory:

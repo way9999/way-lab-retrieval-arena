@@ -185,12 +185,22 @@ def evaluate(documents, judgments):
     validate_judgments(index, judgments)
     queries = judgments["queries"]
     rows = []
+    diagnostics = []
     for query in queries:
         grades = {str(label["id"]): label["grade"] for label in query["labels"]}
+        positive_ids = {identity for identity, grade in grades.items() if grade > 0}
+        terms = set(tokenize(query["text"]))
         for algorithm in ALGORITHMS:
             # Full ranking for uncensored MRR. Latency below measures warm top-10 only.
             hits = index.rank(query["text"], index.size, algorithm)
             identities = [hit["id"] for hit in hits]
+            if algorithm == ALGORITHMS[0]:
+                diagnostics.append({"query_id": query["id"], "split": query["split"],
+                                    "terms": sorted(terms),
+                                    "oov_terms": sorted(terms - index.postings.keys()),
+                                    "candidate_documents": len(identities)})
+            retrieved_positive = positive_ids.intersection(identities)
+            top_positive = positive_ids.intersection(identities[:10])
             index.rank(query["text"], 10, algorithm)
             timings = []
             for _ in range(7):
@@ -203,6 +213,13 @@ def evaluate(documents, judgments):
                          "latency_ms_p95": percentile95(timings),
                          "judged_at_10": sum(i in grades for i in identities[:10]) / min(10, len(identities))
                          if identities else 0.0,
+                         "positive_judgments": {
+                             "total": len(positive_ids), "retrieved": len(retrieved_positive),
+                             "retrieved_at_10": len(top_positive),
+                             "retrieved_fraction": len(retrieved_positive) / len(positive_ids),
+                             "retrieved_at_10_fraction": len(top_positive) / len(positive_ids),
+                             "unretrieved_ids": sorted(positive_ids - retrieved_positive),
+                             "outside_top10_ids": sorted(retrieved_positive - top_positive)},
                          "top10": [{"id": i, "grade": grades.get(i),
                                     "score": hits[position]["score"]}
                                    for position, i in enumerate(identities[:10])]})
@@ -253,6 +270,7 @@ def evaluate(documents, judgments):
             "latency_scope": "7 warm top-10 calls per algorithm/query; excludes IO and index; "
                              "p95 is per-query nearest-rank over 7 samples, not an SLA",
             "aggregates": aggregates, "development_winner": winner, "winner_losses": losses,
+            "query_diagnostics": diagnostics,
             "judgment_pool": {"depth_per_algorithm": 10, "query_document_pairs": pool_size,
                               "judged": pool_judged, "unjudged": pool_size - pool_judged,
                               "judged_fraction": pool_judged / pool_size if pool_size else 0.0,
