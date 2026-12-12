@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. Query-level perturbation measurements do not change ranking, labels, parameters or the development-selected winner. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and explicit provisional-label limitations. A frozen-corpus duplicate-representation audit adds leakage evidence without changing ranking, labels, parameters or the development-selected winner. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -127,6 +127,12 @@ For each split, three algorithm pairs and two metrics give 12 exploratory paired
 These perturbations describe the eight convenience queries and existing provisional labels, not a population winner probability, confidence interval, independent relevance judgment or demand. Sign exchangeability is unestablished and the exploratory fractions are not corrected for multiple comparisons. No parameters, labels or default winner change. Private per-query reports and real inputs are deliberately not redistributed; the synthetic examples cannot reproduce real-corpus conclusions or substitute for human review.
 
 Twenty-fifth-iteration observation: among the 256 development draws, overlap wins **129**, TF-IDF **95** and BM25 **32**; the unchanged original four-query selection remains overlap. The 12 two-sided sign-flip fractions span **0.25–1.0**, with the minimum on held-out overlap versus BM25 nDCG (mean difference **-0.131802**). These are descriptive results, not statistical superiority or population probabilities. Complete default checks pass 25/25 privately (35.797 seconds internally) and 22/22 in the isolated release (14.090 seconds); the measurement script takes 1.911 seconds. Private/isolated CLIs, compilation, frozen hashes and input preservation pass. All 24 real top-10 lists and quality metrics match the historical baseline. Durations are regression timings, not retrieval latency or future timeout guarantees.
+
+### Duplicate-representation audit scope
+
+The twenty-seventh private iteration groups all 4,081 frozen entries by exact index text and separately by complete normalized token-frequency vectors, excluding owner and popularity. An independent field assembly and character tokenizer cross-check every vector; a pairwise synthetic oracle covers owner changes, case/token-order normalization, unequal term frequencies, empty representations, grade zero, distinct-ID cross-split duplicates, existing shared IDs, no-hit pools, singleton catalogs and reversed documents. Reversing the real catalog leaves the complete audit unchanged.
+
+Exact nonempty index text gives **4 groups, 18 entries, 14 excess entries**; token-frequency equality gives **3 groups, 18 entries, 15 excess entries**. The largest group is nine under either definition; there are no empty representations. Neither definition finds a duplicate group touching judged documents, distinct-ID equivalent judged pairs across splits, or redundant equivalents within the three-algorithm top-10 union. The existing **five shared judged IDs** across splits remain: zero additional distinct-ID duplicates does not establish independence. No semantic near-duplicate detection or repository-identity verification is claimed. Grades are not transferred between equal representations; no deduplication or winner changes occur. Duplicates still affect corpus document frequencies and mean length; their removal is not measured here. Private ID-level groups and source text are not redistributed. Synthetic checks establish mechanics, not relevance truth or demand.
 
 ## Limitations and next experiment
 
