@@ -1,0 +1,13 @@
+{
+  "status": "Synthetic author-assigned fixture labels; not human gold and not demand evidence",
+  "queries": [
+    {"id": "s-dev", "split": "development", "text": "browser automation CLI", "intent": "Find a browser automation command-line tool", "labels": [
+      {"id": "s1", "grade": 2, "quote": "Browser automation CLI for testing local pages.", "reason": "Explicit requested capability."},
+      {"id": "s3", "grade": 0, "quote": "not an automation tool", "reason": "Explicitly excludes requested capability."}
+    ]},
+    {"id": "s-held", "split": "held_out", "text": "persistent memory SQLite", "intent": "Find persistent SQLite-backed memory", "labels": [
+      {"id": "s2", "grade": 2, "quote": "Persistent memory with SQLite storage for local assistants.", "reason": "Names both requested capabilities."},
+      {"id": "s4", "grade": 0, "quote": "Isolated code execution using WebAssembly sandboxes.", "reason": "Execution isolation, not memory storage."}
+    ]}
+  ]
+}

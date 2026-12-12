@@ -1,0 +1,6 @@
+[
+  {"id": "s1", "full_name": "synthetic/browser-cli", "description": "Browser automation CLI for testing local pages.", "topics": ["browser", "automation"], "language": "Python"},
+  {"id": "s2", "full_name": "synthetic/memory-store", "description": "Persistent memory with SQLite storage for local assistants.", "topics": ["memory", "sqlite"], "language": "Python"},
+  {"id": "s3", "full_name": "synthetic/browser-notes", "description": "Notes about browser history, not an automation tool.", "topics": ["notes"], "language": ""},
+  {"id": "s4", "full_name": "synthetic/sandbox", "description": "Isolated code execution using WebAssembly sandboxes.", "topics": ["sandbox", "wasm"], "language": "Rust"}
+]

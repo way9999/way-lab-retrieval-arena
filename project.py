@@ -1,0 +1,260 @@
+"""Offline lexical retrieval. Standard library only; input text is never executed."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import heapq
+import json
+import math
+from pathlib import Path
+import platform
+import re
+import statistics
+import time
+import unicodedata
+
+ALGORITHMS = ("overlap", "tfidf", "bm25")
+
+
+def tokenize(text):
+    """NFKC + casefold; Unicode alphanumeric runs, excluding underscores."""
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def document_text(document):
+    # Deliberately exclude popularity, labels, discovery queries, URLs and owner.
+    name = document.get("full_name", "").rsplit("/", 1)[-1]
+    return " ".join((name, document.get("description") or "",
+                     " ".join(document.get("topics") or []),
+                     document.get("language") or ""))
+
+
+class Index:
+    def __init__(self, documents):
+        self.documents = {}
+        self.lengths = {}
+        self.postings = defaultdict(list)
+        for document in documents:
+            identity = str(document["id"])
+            if identity in self.documents:
+                raise ValueError("duplicate document id: " + identity)
+            self.documents[identity] = document
+            counts = Counter(tokenize(document_text(document)))
+            self.lengths[identity] = sum(counts.values())
+            for term, count in counts.items():
+                self.postings[term].append((identity, count))
+        self.size = len(self.documents)
+        self.average_length = sum(self.lengths.values()) / self.size if self.size else 0.0
+        self.idf = {term: math.log((1 + self.size) / (1 + len(rows))) + 1
+                    for term, rows in self.postings.items()}
+        norm_squared = defaultdict(float)
+        for term, rows in self.postings.items():
+            for identity, count in rows:
+                norm_squared[identity] += ((1 + math.log(count)) * self.idf[term]) ** 2
+        self.norms = {identity: math.sqrt(value) for identity, value in norm_squared.items()}
+
+    def rank(self, query, limit=10, algorithm="bm25"):
+        if algorithm not in ALGORITHMS:
+            raise ValueError("unknown algorithm: " + algorithm)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("limit must be a nonnegative integer")
+        terms = set(tokenize(query))  # Repeating a query term does not boost it.
+        if not terms or not limit or not self.size:
+            return []
+        scores = defaultdict(float)
+        query_norm = math.sqrt(sum(self.idf[t] ** 2 for t in terms if t in self.idf))
+        for term in sorted(terms):
+            rows = self.postings.get(term, ())
+            if algorithm == "bm25":
+                idf = math.log1p((self.size - len(rows) + 0.5) / (len(rows) + 0.5))
+            for identity, count in rows:
+                if algorithm == "overlap":
+                    scores[identity] += 1.0 / len(terms)
+                elif algorithm == "tfidf":
+                    scores[identity] += ((1 + math.log(count)) * self.idf[term] ** 2
+                                         / (self.norms[identity] * query_norm))
+                else:
+                    # Fixed, conventional parameters; no held-out tuning.
+                    normalization = 1.2 * (0.25 + 0.75 * self.lengths[identity] / self.average_length)
+                    scores[identity] += idf * count * 2.2 / (count + normalization)
+        best = heapq.nsmallest(limit, scores, key=lambda identity: (-scores[identity], identity))
+        return [{"id": identity, "score": scores[identity], "document": self.documents[identity]}
+                for identity in best]
+
+
+def rank(query, documents, limit=10):
+    """BM25 hits with positive scores, stable string-ID ties; accepts reusable Index."""
+    index = documents if isinstance(documents, Index) else Index(documents)
+    return index.rank(query, limit)
+
+
+def metrics(identities, grades):
+    """nDCG@10 with exponential gain, and full-list binary MRR (grade > 0)."""
+    def dcg(values):
+        return sum((2 ** grade - 1) / math.log2(position + 2)
+                   for position, grade in enumerate(values))
+    ideal = dcg(sorted(grades.values(), reverse=True)[:10])
+    actual = dcg([grades.get(identity, 0) for identity in identities[:10]])
+    reciprocal = next((1 / position for position, identity in enumerate(identities, 1)
+                       if grades.get(identity, 0) > 0), 0.0)
+    return {"ndcg_at_10": actual / ideal if ideal else 0.0, "mrr": reciprocal}
+
+
+def validate_judgments(index, judgments):
+    queries = judgments["queries"]
+    if not queries:
+        raise ValueError("judgments must contain queries")
+    query_ids = set()
+    for query in queries:
+        if query["id"] in query_ids:
+            raise ValueError("duplicate query id")
+        query_ids.add(query["id"])
+        if query["split"] not in ("development", "held_out") or not tokenize(query["text"]):
+            raise ValueError("invalid split or empty query")
+        seen = set()
+        for label in query["labels"]:
+            identity = str(label["id"])
+            if identity in seen or identity not in index.documents:
+                raise ValueError("duplicate or missing labeled document: " + identity)
+            seen.add(identity)
+            if type(label["grade"]) is not int or label["grade"] not in (0, 1, 2):
+                raise ValueError("grades must be 0, 1, or 2")
+            evidence = label["quote"]
+            if not evidence or evidence not in (index.documents[identity].get("description") or ""):
+                raise ValueError("quote must be an exact nonempty description substring")
+            if not label["reason"].strip():
+                raise ValueError("label requires a rationale")
+        if not any(label["grade"] > 0 for label in query["labels"]):
+            raise ValueError("each query needs at least one positive judgment")
+    if {q["split"] for q in queries} != {"development", "held_out"}:
+        raise ValueError("both development and held_out queries are required")
+
+
+def percentile95(values):
+    return sorted(values)[math.ceil(0.95 * len(values)) - 1]
+
+
+def evaluate(documents, judgments):
+    """Evaluate supplied judgments, not ground truth; report incomplete-pool scope."""
+    start = time.perf_counter_ns()
+    index = documents if isinstance(documents, Index) else Index(documents)
+    build_ms = (time.perf_counter_ns() - start) / 1e6
+    validate_judgments(index, judgments)
+    queries = judgments["queries"]
+    rows = []
+    for query in queries:
+        grades = {str(label["id"]): label["grade"] for label in query["labels"]}
+        for algorithm in ALGORITHMS:
+            # Full ranking for uncensored MRR. Latency below measures warm top-10 only.
+            hits = index.rank(query["text"], index.size, algorithm)
+            identities = [hit["id"] for hit in hits]
+            index.rank(query["text"], 10, algorithm)
+            timings = []
+            for _ in range(7):
+                start = time.perf_counter_ns()
+                index.rank(query["text"], 10, algorithm)
+                timings.append((time.perf_counter_ns() - start) / 1e6)
+            rows.append({"query_id": query["id"], "split": query["split"],
+                         "algorithm": algorithm, **metrics(identities, grades),
+                         "latency_ms_median": statistics.median(timings),
+                         "latency_ms_p95": percentile95(timings),
+                         "judged_at_10": sum(i in grades for i in identities[:10]) / min(10, len(identities))
+                         if identities else 0.0,
+                         "top10": [{"id": i, "grade": grades.get(i),
+                                    "score": hits[position]["score"]}
+                                   for position, i in enumerate(identities[:10])]})
+    aggregates = {}
+    for split in ("development", "held_out"):
+        aggregates[split] = {}
+        for algorithm in ALGORITHMS:
+            group = [row for row in rows if row["split"] == split and row["algorithm"] == algorithm]
+            aggregates[split][algorithm] = {
+                key: statistics.mean(row[key] for row in group)
+                for key in ("ndcg_at_10", "mrr", "latency_ms_median", "judged_at_10")}
+    winner = min(ALGORITHMS, key=lambda a: (-aggregates["development"][a]["ndcg_at_10"],
+                                          -aggregates["development"][a]["mrr"], a))
+    losses = []
+    for row in rows:
+        winning_row = next(r for r in rows if r["query_id"] == row["query_id"] and r["algorithm"] == winner)
+        if row["ndcg_at_10"] > winning_row["ndcg_at_10"] + 1e-12:
+            losses.append({"query_id": row["query_id"], "split": row["split"],
+                           "better_algorithm": row["algorithm"], "winner_ndcg": winning_row["ndcg_at_10"],
+                           "better_ndcg": row["ndcg_at_10"], "winner_top10": winning_row["top10"],
+                           "better_top10": row["top10"]})
+    development = [q for q in queries if q["split"] == "development"]
+    held = [q for q in queries if q["split"] == "held_out"]
+    dev_tokens = {t for q in development for t in tokenize(q["text"])}
+    held_tokens = {t for q in held for t in tokenize(q["text"])}
+    dev_docs = {str(l["id"]) for q in development for l in q["labels"]}
+    held_docs = {str(l["id"]) for q in held for l in q["labels"]}
+    return {"schema_version": 1, "documents": index.size,
+            "judgment_status": judgments.get("status", "unspecified; not certified human gold"),
+            "scope": "Incomplete judged pool; unjudged treated as zero, not proven irrelevant. "
+                     "MRR uses all positive-score hits; nDCG is at 10. No demand validation.",
+            "environment": {"python": platform.python_version(), "platform": platform.system()},
+            "index_build_ms": build_ms,
+            "latency_scope": "7 warm top-10 calls per algorithm/query; excludes IO and index; "
+                             "p95 is per-query nearest-rank over 7 samples, not an SLA",
+            "aggregates": aggregates, "development_winner": winner, "winner_losses": losses,
+            "overlap": {"exact_queries": sorted({q["text"] for q in development} & {q["text"] for q in held}),
+                        "shared_tokens": sorted(dev_tokens & held_tokens),
+                        "token_jaccard": len(dev_tokens & held_tokens) / len(dev_tokens | held_tokens),
+                        "shared_judged_document_ids": sorted(dev_docs & held_docs)},
+            "per_query": rows}
+
+
+def verify_inputs(catalog, manifest):
+    """Verify every manifest entry; paths must remain inside the catalog directory."""
+    root = Path(catalog).resolve().parent
+    hashes = json.loads(Path(manifest).read_text(encoding="utf-8"))
+    if Path(catalog).name not in hashes:
+        raise ValueError("catalog absent from hash manifest")
+    for name, expected in hashes.items():
+        path = (root / name).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("manifest path escapes input directory")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            raise ValueError("SHA-256 mismatch: " + name)
+    return hashes
+
+
+def main(argv=None):
+    base = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("search", "evaluate"):
+        cmd = sub.add_parser(command)
+        cmd.add_argument("--catalog", type=Path, default=base / "example_catalog.json")
+        cmd.add_argument("--hashes", type=Path)
+        if command == "search":
+            cmd.add_argument("query")
+            cmd.add_argument("--limit", type=int, default=10)
+            cmd.add_argument("--algorithm", choices=ALGORITHMS, default="bm25")
+        else:
+            cmd.add_argument("--judgments", type=Path, default=base / "example_judgments.json")
+            cmd.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        verified = verify_inputs(args.catalog, args.hashes) if args.hashes else None
+        documents = json.loads(args.catalog.read_text(encoding="utf-8"))
+        if args.command == "search":
+            result = Index(documents).rank(args.query, args.limit, args.algorithm)
+        else:
+            judgments = json.loads(args.judgments.read_text(encoding="utf-8"))
+            result = evaluate(documents, judgments)
+            result["verified_inputs"] = verified
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        if args.command == "evaluate" and args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8")
+        print(text, end="")
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.exit(2, f"error: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
