@@ -371,22 +371,27 @@ def write_report(output, text):
             temporary.unlink(missing_ok=True)
 
 
-def main(argv=None):
+def main(argv=None, *, default_catalog=None, default_judgments=None, default_hashes=None):
     base = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("search", "evaluate"):
         cmd = sub.add_parser(command)
-        cmd.add_argument("--catalog", type=Path, default=base / "example_catalog.json")
+        cmd.add_argument("--catalog", type=Path)
         cmd.add_argument("--hashes", type=Path)
         if command == "search":
             cmd.add_argument("query")
             cmd.add_argument("--limit", type=int, default=10)
             cmd.add_argument("--algorithm", choices=ALGORITHMS, default="bm25")
         else:
-            cmd.add_argument("--judgments", type=Path, default=base / "example_judgments.json")
+            cmd.add_argument("--judgments", type=Path,
+                             default=default_judgments or base / "example_judgments.json")
             cmd.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.catalog is None:
+        args.catalog = default_catalog or base / "example_catalog.json"
+        if args.hashes is None:
+            args.hashes = default_hashes
     try:
         verified = verify_inputs(args.catalog, args.hashes) if args.hashes else None
         if args.command == "evaluate" and args.output:
