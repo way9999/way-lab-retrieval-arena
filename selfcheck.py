@@ -2,7 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
-import runpy
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -35,11 +35,17 @@ else:
 BASE = Path(__file__).resolve().parent
 
 
+@lru_cache(maxsize=32)
+def _script_code(filename, modified_ns, size):
+    """Cache immutable fixture scripts, never their globals or execution results."""
+    return compile(Path(filename).read_bytes(), filename, "exec")
+
+
 def run_cli(arguments, *, cwd, capture_output, text=False, encoding=None, timeout=None):
-    """Replay the real script entry without per-case interpreter startup.
+    """Replay a compiled fixture script in fresh globals without interpreter startup.
 
     No process isolation or timeout enforcement here. Deep-decoder regressions
-    and the isolated-release smoke test still use real subprocesses.
+    and the isolated-release smoke test still use real subprocesses with site disabled.
     """
     script_at = next(i for i in range(1, len(arguments)) if not arguments[i].startswith("-"))
     argv, old_cwd, old_bytecode = sys.argv, Path.cwd(), sys.dont_write_bytecode
@@ -53,7 +59,11 @@ def run_cli(arguments, *, cwd, capture_output, text=False, encoding=None, timeou
         os.chdir(cwd)
         with redirect_stdout(stdout), redirect_stderr(stderr):
             try:
-                runpy.run_path(sys.argv[0], run_name="__main__")
+                script = Path(sys.argv[0]).resolve()
+                stamp = script.stat()
+                namespace = dict(__name__="__main__", __file__=str(script),
+                                 __package__=None, __spec__=None, __cached__=None)
+                exec(_script_code(str(script), stamp.st_mtime_ns, stamp.st_size), namespace)
             except SystemExit as error:
                 code = error.code if error.code is not None else 0
     finally:
@@ -82,6 +92,7 @@ class DenseOracle:
 
     def __init__(self, documents):
         self.rows = []
+        self.counts = {}
         self.frequency = {}
         for document in documents:
             fields = [document.get("full_name", "").split("/")[-1],
@@ -89,6 +100,10 @@ class DenseOracle:
                       *(document.get("topics") or []), document.get("language") or ""]
             words = self.tokens(" ".join(fields))
             self.rows.append((str(document["id"]), words))
+            counts = dict.fromkeys(words, 0)
+            for word in words:
+                counts[word] += 1
+            self.counts[str(document["id"])] = counts
             for word in set(words):
                 self.frequency[word] = self.frequency.get(word, 0) + 1
         self.size = len(self.rows)
@@ -96,8 +111,8 @@ class DenseOracle:
         self.weights = {word: 1 + math.log((self.size + 1) / (count + 1))
                         for word, count in self.frequency.items()}
         self.norms = {identity: math.sqrt(math.fsum(
-            ((1 + math.log(words.count(word))) * self.weights[word]) ** 2
-            for word in sorted(set(words)))) for identity, words in self.rows}
+            ((1 + math.log(count)) * self.weights[word]) ** 2
+            for word, count in sorted(self.counts[identity].items()))) for identity, _ in self.rows}
 
     def rank(self, query, algorithm):
         terms = sorted(set(self.tokens(query)))
@@ -105,9 +120,10 @@ class DenseOracle:
                                          for t in terms if t in self.weights))
         hits = []
         for identity, words in self.rows:
+            counts = self.counts[identity]
             contributions = []
             for term in terms:
-                count = words.count(term)
+                count = counts.get(term, 0)
                 if not count:
                     continue
                 if algorithm == "overlap":
@@ -154,9 +170,10 @@ def assert_oracle_ranking(test, actual, expected):
                                      rel_tol=1e-12, abs_tol=1e-14))
 
 
-def assert_retrieval_diagnostics(test, report, documents, judgments):
-    """Full-scan token/support oracle; no production postings or metrics."""
-    oracle = DenseOracle(documents)
+def assert_retrieval_diagnostics(test, report, documents, judgments, *, oracle=None, rankings=None):
+    """Full-scan token/support oracle; optionally reuse already checked rankings."""
+    if oracle is None:
+        oracle = DenseOracle(documents)
     vocabulary = {word for _, words in oracle.rows for word in words}
     diagnostics = []
     for query in judgments["queries"]:
@@ -167,7 +184,9 @@ def assert_retrieval_diagnostics(test, report, documents, judgments):
                             "candidate_documents": len(candidates)})
         positives = {str(label["id"]) for label in query["labels"] if label["grade"] > 0}
         for row in (r for r in report["per_query"] if r["query_id"] == query["id"]):
-            order = [identity for identity, _ in oracle.rank(query["text"], row["algorithm"])]
+            hits = (oracle.rank(query["text"], row["algorithm"]) if rankings is None
+                    else rankings[(query["id"], row["algorithm"])])
+            order = [identity for identity, _ in hits]
             retrieved = positives.intersection(order)
             top = positives.intersection(order[:10])
             test.assertEqual(row["positive_judgments"], {
@@ -318,7 +337,7 @@ class RetrievalChecks(unittest.TestCase):
             manifest.write_text(json.dumps({p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                             for p in (catalog, sidecar)}), encoding="utf-8")
             inputs = {p: p.read_bytes() for p in (catalog, judgments, manifest, sidecar)}
-            arguments = [sys.executable, "-I", "-B", str(root / "sensitivity.py"),
+            arguments = [sys.executable, "-I", "-S", "-B", str(root / "sensitivity.py"),
                          "--catalog", str(catalog), "--judgments", str(judgments), "--hashes", str(manifest)]
             for target in inputs:
                 process = run_cli(arguments + ["--output", str(target)], cwd=root, capture_output=True, text=True)
@@ -888,29 +907,32 @@ class RetrievalChecks(unittest.TestCase):
                 ["sensitivity.py", "--judgments", str(judgments), "--output", str(output)]]
             for target in (catalog, judgments, hashes):
                 for raw, message in invalid:
+                    if target == catalog:
+                        changed = json.loads(valid_catalog)
+                        changed[0]["metadata"] = "RAW_SENTINEL"
+                        payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
+                    elif target == judgments:
+                        changed = json.loads(valid_judgments)
+                        changed["metadata"] = "RAW_SENTINEL"
+                        payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
+                    else:
+                        digest = hashlib.sha256(valid_catalog.encode("utf-8")).hexdigest()
+                        payload = ('{"catalog.json":"wrong","catalog.json":"' + digest + '"}'
+                                   if message == "duplicate JSON object member"
+                                   else '{"catalog.json":' + raw + '}')
+                    originals = {catalog: valid_catalog.encode("utf-8"),
+                                 judgments: valid_judgments.encode("utf-8")}
+                    digest = hashlib.sha256(originals[catalog]).hexdigest()
+                    originals[hashes] = json.dumps({catalog.name: digest}).encode("utf-8")
+                    originals[target] = payload.encode("utf-8")
+                    for path, content in originals.items():
+                        path.write_bytes(content)
+                    originals[output] = b"existing report"
                     for command in commands:
                         if target == judgments and command[1] == "search":
                             continue
                         with self.subTest(target=target.name, raw=raw, command=command):
-                            catalog.write_text(valid_catalog, encoding="utf-8")
-                            judgments.write_text(valid_judgments, encoding="utf-8")
-                            digest = hashlib.sha256(catalog.read_bytes()).hexdigest()
-                            hashes.write_text(json.dumps({catalog.name: digest}), encoding="utf-8")
-                            if target == catalog:
-                                changed = json.loads(valid_catalog)
-                                changed[0]["metadata"] = "RAW_SENTINEL"
-                                payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
-                            elif target == judgments:
-                                changed = json.loads(valid_judgments)
-                                changed["metadata"] = "RAW_SENTINEL"
-                                payload = json.dumps(changed).replace('"RAW_SENTINEL"', raw)
-                            elif message == "duplicate JSON object member":
-                                payload = '{"catalog.json":"wrong","catalog.json":"' + digest + '"}'
-                            else:
-                                payload = '{"catalog.json":' + raw + '}'
-                            target.write_text(payload, encoding="utf-8")
-                            output.write_bytes(b"existing report")
-                            originals = {p: p.read_bytes() for p in (catalog, judgments, hashes, output)}
+                            output.write_bytes(originals[output])
                             arguments = [sys.executable, "-I", "-B", str(root / command[0]),
                                          *command[1:], "--catalog", str(catalog)]
                             if target == hashes:
@@ -965,7 +987,7 @@ class RetrievalChecks(unittest.TestCase):
                                            (b"]" * 20000 if closed else b""))
                         output.write_bytes(b"existing report")
                         originals = {p: p.read_bytes() for p in (*defaults, output)}
-                        arguments = [sys.executable, "-I", "-B", str(script), "evaluate",
+                        arguments = [sys.executable, "-I", "-S", "-B", str(script), "evaluate",
                                      "--catalog", str(catalog), "--judgments", str(judgments),
                                      "--output", str(output)]
                         if target == hashes:
@@ -1156,7 +1178,7 @@ class RetrievalChecks(unittest.TestCase):
             for name in ("project.py", "example_catalog.json", "example_judgments.json"):
                 shutil.copyfile(BASE / name, root / name)
             def run(*arguments):
-                return subprocess.run([sys.executable, "-I", str(root / "project.py"), *arguments],
+                return subprocess.run([sys.executable, "-I", "-S", "-B", str(root / "project.py"), *arguments],
                                       cwd=root, text=True, encoding="utf-8", capture_output=True, timeout=10)
             for query, expected in (("browser automation CLI", "s1"), ("persistent SQLite", "s2")):
                 process = run("search", query)
