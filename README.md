@@ -1,6 +1,6 @@
 # Retrieval Arena
 
-Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and provisional-label limitations. Reports preserve previous contents on controlled write, close or replacement failures. The current private iteration measures fixed-depth review workload and algorithm-exclusive pooled candidates without changing retrieval, judgments or deployed query behavior. Historical latency, field-ablation and query-term-omission measurements retain their original scope. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
+Status: standalone offline retrieval with synthetic defaults, independent arithmetic checks and provisional-label limitations. Reports preserve previous contents on controlled write, close or replacement failures. The current private iteration measures judged-only ranking condensation without changing production metrics, retrieval, judgments or the official development winner. Historical latency and earlier descriptive measurements retain their original scope. Python 3.10+, standard library only. MIT licensed. Relevance assignments remain provisional assistant judgments, **not independent human gold**.
 
 ## Quick start
 
@@ -277,3 +277,32 @@ Deleting a word can change intent; this is not intent-preserving paraphrase eval
 Observed private scope: 13 development and 15 held-out term omissions plus eight baselines produce **108** complete rankings/metric checks and **108** identical reversed-input rankings. Development nDCG improves/worsens/stays unchanged in **1/8/4** overlap, **2/7/4** TF-IDF and **1/8/4** BM25 cases; held-out counts are **2/9/4**, **2/8/5** and **2/7/6** respectively (absolute tolerance 1e-12). Mean omission-minus-baseline nDCG differences are **-0.205516/-0.121853/-0.099772** development and **-0.066422/-0.125782/-0.106483** held-out, in that algorithm order. These are term-weighted descriptive differences, not algorithm win probabilities or relevance improvement claims.
 
 One held-out WebAssembly-term deletion loses all lexical support for one existing grade-1 judgment across all three scorers; development omissions lose no positive support but can still lower ranking metrics. The private measurement takes 6.341 seconds; complete default selfchecks pass **29/29** privately and **26/26** in an isolated seven-file package. Latest original feedback, search/evaluate/sensitivity CLIs, all 24 historical baseline top-ten/quality rows and frozen hashes pass. These timings are regression durations, not retrieval latency; no independent human review or new labels are claimed.
+
+## Fiftieth private iteration scope
+
+Retrieval code, the frozen 4,081-entry catalog, provisional judgments, fixed parameters and development-selected winner remain unchanged. This iteration independently exercises a copied evidence auditor using synthetic license locator/path aliases, nested exact numeric projections, required-field presence, fixed-seed small quotation cases and ordinary corruption controls. Synthetic structural checks do not validate retrieval relevance, demand, source identity or factual truth. Private copied targets, captures, reproduction scripts and per-case reports are excluded from this seven-file MIT release. Default inputs remain tiny synthetic examples; use caller-supplied catalog and judgments for real evaluation. Independent human relevance adjudication remains outstanding; historical real-corpus measurements retain their original scope.
+
+Observed fiftieth-iteration scope: 138 synthetic auditor cases (48 valid, 90 corrupted), zero false positives, accepted corruptions or crashes, with all independent-oracle comparisons matching. Eleven actual CLI cases and four standalone path-rebased reproductions agree. These counts apply only to exercised synthetic structural cases, not real-source accuracy or retrieval relevance. Complete default private selfcheck passes 29/29 (12.783 seconds internally); isolated seven-file selfcheck passes 26/26 (28.652 seconds). Search/evaluate/sensitivity CLI consumers, frozen hashes and 24 historical private top-ten/quality rows pass. Regression times are not retrieval latency or future timeout guarantees. No relevance labels or ranking policy change.
+
+## Judged-only condensation diagnostic
+
+The fifty-first private iteration uses all 4,081 frozen entries, eight existing queries and 31 provisional judgments. It removes unjudged hits from each full positive-score ranking **before** applying nDCG@10 and full-ranking MRR. Explicit grade-zero judgments remain, and ideal gain includes positive labels absent from retrieval. This is a private diagnostic, not a new production mode or replacement for official metrics; held-out queries select nothing. No labels, ranking parameters or deployed winner change.
+
+Independent dense formulas check 24 complete rankings and identical reversed-input results. A separate per-label rank-position enumeration reconstructs judged-only orders and checks all diagnostic metrics. Hand-calculated synthetic cases exercise promotion from rank twelve, retained negatives, unretrieved ideal positives, empty/unjudged-only rankings, no positives, changed algorithm preference, normalization/repetition/OOV and input preservation. Formal evaluation consumers and historical real top-ten/quality rows are also compared. The public package excludes real per-document outputs and private scripts; its synthetic defaults test mechanics, not relevance or demand.
+
+Removing unknown hits conditions evaluation on a sparse, non-independent judged subset. Algorithms lose different unknown candidates; inflated metrics are not corrected relevance, bounds on true quality, estimates of missing truth or confidence intervals. Independent human adjudication remains outstanding. Complete default private/isolated selfchecks, latest original feedback, search/evaluate/sensitivity CLI consumers, frozen hashes, source compilation and release-content checks are recorded privately. No network or publishing is performed; an external publication-service error has no diagnosed package-local cause.
+
+Observed private result (each split averages four queries):
+
+| Split | Algorithm | Official nDCG@10 | Judged-only nDCG@10 | Official MRR | Judged-only MRR |
+|---|---|---:|---:|---:|---:|
+| Development | overlap | 0.489521 | 0.923382 | 0.612500 | 1.000000 |
+| Development | tfidf | 0.479669 | 0.957601 | 0.593750 | 1.000000 |
+| Development | bm25 | 0.419978 | 0.957601 | 0.520833 | 1.000000 |
+| Held-out | overlap | 0.642255 | 1.000000 | 0.666667 | 1.000000 |
+| Held-out | tfidf | 0.737827 | 0.978220 | 0.875000 | 1.000000 |
+| Held-out | bm25 | 0.774056 | 1.000000 | 0.875000 | 1.000000 |
+
+Of 24 per-query algorithm-pair nDCG comparisons, **15** change direction or tie status (absolute margin at most 1e-12 is a tie). Diagnostic development TF-IDF and BM25 tie exactly; the existing algorithm-name tiebreak would select BM25. The official development-selected overlap remains unchanged. Near-ideal diagnostic scores do not certify complete retrieval; unknown candidates were removed, not adjudicated.
+
+The diagnostic runs in 3.355 seconds. Complete default private selfcheck passes **29/29 (18.725 seconds internally)** and an isolated seven-file copy passes **26/26 (13.561 seconds)**. Latest original feedback replay passes 19 synthetic catalogs, 912 full rankings, 3,648 top-k checks, 342 evaluation rows, 435 label omissions, 114 query omissions, 37 cross-split equivalent groups and 20 actual CLI cases without findings or copied-input changes. Search/evaluate/sensitivity consumers, frozen hashes and all 24 historical official top-ten/quality rows pass. Durations are local regression times, not retrieval latency or future timeout guarantees. Real corpus and judgment files are not distributed, so the tiny synthetic defaults do not reproduce these private corpus measurements or validate demand.
